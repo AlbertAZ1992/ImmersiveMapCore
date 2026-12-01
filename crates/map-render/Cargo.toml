@@ -1,0 +1,26 @@
+[package]
+name = "map-render"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The native renderer: the core's camera, tiles and style drawn with wgpu on the shaders of map-shaders, the tiles loaded from a PMTiles archive over HTTP or from a file. Not built for the web, which draws with its own TypeScript renderer."
+
+[dependencies]
+map-camera = { path = "../map-camera" }
+map-frame = { path = "../map-frame" }
+map-geo = { path = "../map-geo" }
+map-visibility = { path = "../map-visibility" }
+map-style = { path = "../map-style" }
+map-shaders = { path = "../map-shaders" }
+pmtiles = { path = "../pmtiles" }
+tile-parse = { path = "../tile-parse" }
+# The tiles' gzip, and their archive read over HTTP range requests.
+flate2 = "1.1"
+ureq = "3"
+wgpu = "30"
+log = "0.4"
+
+[dev-dependencies]
+# The shaders' check reads their stages with the naga wgpu builds them with.
+naga = { version = "30", features = ["wgsl-in"] }
+pollster = "0.4"

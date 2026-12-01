@@ -2,9 +2,9 @@
 
 [![License](https://img.shields.io/github/license/artembobkin/ImmersiveMapCore?style=flat-square)](LICENSE)
 
-ImmersiveMap Core is the Rust code the ports of [ImmersiveMap](https://github.com/artembobkin/ImmersiveMap), the Swift and Metal map engine for Apple platforms, have in common. It holds the parts of the engine that know nothing of a host: no browser, no GPU API, no IO. A host fetches the bytes and draws the result, and everything between is here.
+ImmersiveMap Core is the Rust code the ports of [ImmersiveMap](https://github.com/artembobkin/ImmersiveMap), the Swift and Metal map engine for Apple platforms, have in common. Most of it knows nothing of a host: no browser, no GPU API, no IO. A host fetches the bytes and draws the result, and everything between is here. `map-render` is the exception: the native renderer, which draws with wgpu and loads the tiles itself, for the hosts that have no renderer of their own.
 
-It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb), where it is compiled to WebAssembly, and is the base of the Android engine.
+It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb), where it is compiled to WebAssembly and draws with its own TypeScript renderer, and by [ImmersiveMap Android](https://github.com/artembobkin/ImmersiveMapAndroid), which draws with `map-render`.
 
 ## Crates
 
@@ -22,6 +22,7 @@ It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb)
 | `model-tile` | The model tile's format, read and written. |
 | `map-frame` | The per-frame logic: the tile placement planner, the label collision solve, the pin collision layout, the tile grid's frame. |
 | `map-worker` | What a host's worker runs: the tile parse as the settings configure it, the decode of a model tile. |
+| `map-render` | The native renderer: the tiles loaded from a PMTiles archive (a file, or HTTP range requests with a cache on disk), parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`. A host hands it a surface and the gestures. Not built for WebAssembly. |
 | `map-shaders` | The map's WGSL shaders, the one copy the web and the native renderer read, and the rule that puts a module together from the files it requires. |
 
 The shaders are the one part that is not Rust. They live in `crates/map-shaders/wgsl`, at the paths they have in ImmersiveMap Web's `packages/immersive-map/src`, and a shader is changed here, never in a port. The crate's tests run every module, in each of its clip-distance variants, through naga's parser and validator.
@@ -31,8 +32,10 @@ The shaders are the one part that is not Rust. They live in `crates/map-shaders/
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo check --workspace --target wasm32-unknown-unknown
+cargo check --workspace --exclude map-render --target wasm32-unknown-unknown
 ```
+
+`map-render`'s tests draw on the machine's GPU (Vulkan first; `WGPU_BACKEND` names another) and skip themselves without one. `cargo run -p map-render --example frame` draws one frame of any place into an image, to look at what it draws without a device.
 
 Some tests read real tiles from a `fixtures` directory at the root of the workspace and skip themselves without it. ImmersiveMap Web downloads them (`npm run fixtures` there), and a symbolic link to its `fixtures` directory is enough. `FIXTURES` names another directory.
 
@@ -43,7 +46,7 @@ rustup target add aarch64-linux-android
 scripts/test-android.sh
 ```
 
-The script builds the tests for `aarch64-linux-android` with the NDK's clang (`ANDROID_NDK_HOME`, else the newest NDK in `$ANDROID_HOME/ndk`), pushes them and the fixtures to the device `adb` sees, and runs each one there with `FIXTURES` naming the pushed fixtures. It fails if a test fails, or if a fixture test skips although the fixtures were pushed.
+The script builds the tests for `aarch64-linux-android` with the NDK's clang (`ANDROID_NDK_HOME`, else the newest NDK in `$ANDROID_HOME/ndk`), pushes them and the fixtures to the device `adb` sees, and runs each one there with `FIXTURES` naming the pushed fixtures. It fails if a test fails, if a fixture test skips although the fixtures were pushed, or if a GPU test skips: there `map-render` draws on the device's GPU and driver and builds every shader into pipelines.
 
 ## Using it from a host
 

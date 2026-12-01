@@ -2,7 +2,9 @@
 # Runs the workspace's tests on an Android device: builds them for
 # aarch64-linux-android with the NDK's clang, pushes them and the fixtures
 # to the device adb sees, runs each one there with FIXTURES naming the
-# pushed fixtures, and fails if a test fails or a fixture test skips.
+# pushed fixtures, and fails if a test fails, a fixture test skips, or a
+# GPU test skips: map-render's draw on the device's GPU and driver, and
+# build every shader of map-shaders into pipelines there.
 #
 #   scripts/test-android.sh
 #
@@ -52,6 +54,10 @@ for directory in tiles models terrain; do
     fixtures=1
   fi
 done
+# The archive map-render's frame test draws from.
+if [ -f fixtures/fixtures.pmtiles ]; then
+  adb push fixtures/fixtures.pmtiles "$remote/fixtures/" >/dev/null
+fi
 [ "$fixtures" -eq 1 ] || echo "No fixtures here: the real-tile tests will skip." >&2
 
 passed=0
@@ -59,9 +65,11 @@ failed=()
 skipped=()
 for test in "${tests[@]}"; do
   name=$(basename "$test")
-  output=$(adb shell "cd $remote && FIXTURES=$remote/fixtures ./$name 2>&1; echo EXIT=\$?")
+  output=$(adb shell "cd $remote && FIXTURES=$remote/fixtures ./$name --nocapture 2>&1; echo EXIT=\$?")
   summary=$(echo "$output" | grep '^test result' || true)
   echo "$name: ${summary:-no result}"
+  # What the GPU tests found: the adapter, the pipelines, what the device lacks.
+  echo "$output" | grep -E '^adapter:|pipelines built|^skipped:' || true
   if echo "$output" | grep -q 'EXIT=0'; then
     passed=$((passed + $(echo "$summary" | sed -n 's/.* \([0-9][0-9]*\) passed.*/\1/p')))
   else
@@ -71,12 +79,15 @@ for test in "${tests[@]}"; do
   if [ "$fixtures" -eq 1 ] && echo "$output" | grep -qE 'is missing: run|no fixtures at'; then
     skipped+=("$name")
   fi
+  if echo "$output" | grep -qE 'frame tests are skipped|shader check is skipped'; then
+    skipped+=("$name")
+  fi
 done
 
 echo
 echo "$passed tests passed on $(adb shell getprop ro.product.model | tr -d '\r') (Android $(adb shell getprop ro.build.version.release | tr -d '\r'))."
 if [ "${#skipped[@]}" -gt 0 ]; then
-  echo "Fixture tests skipped although the fixtures were pushed: ${skipped[*]}" >&2
+  echo "Skipped on the device (a fixture or GPU test): ${skipped[*]}" >&2
 fi
 if [ "${#failed[@]}" -gt 0 ]; then
   echo "Failed: ${failed[*]}" >&2
