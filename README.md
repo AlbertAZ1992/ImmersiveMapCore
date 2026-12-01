@@ -22,6 +22,9 @@ It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb)
 | `model-tile` | The model tile's format, read and written. |
 | `map-frame` | The per-frame logic: the tile placement planner, the label collision solve, the pin collision layout, the tile grid's frame. |
 | `map-worker` | What a host's worker runs: the tile parse as the settings configure it, the decode of a model tile. |
+| `map-shaders` | The map's WGSL shaders, the one copy the web and the native renderer read, and the rule that puts a module together from the files it requires. |
+
+The shaders are the one part that is not Rust. They live in `crates/map-shaders/wgsl`, at the paths they have in ImmersiveMap Web's `packages/immersive-map/src`, and a shader is changed here, never in a port. The crate's tests run every module, in each of its clip-distance variants, through naga's parser and validator.
 
 ## Building and testing
 

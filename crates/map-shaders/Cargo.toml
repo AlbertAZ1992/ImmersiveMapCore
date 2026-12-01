@@ -1,0 +1,12 @@
+[package]
+name = "map-shaders"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The map's WGSL shaders, the one copy every port reads, with the rule that puts a module together from its file and the files it requires."
+
+[dependencies]
+
+[dev-dependencies]
+# The front end and validator wgpu 30 builds the shaders with.
+naga = { version = "30", features = ["wgsl-in"] }
