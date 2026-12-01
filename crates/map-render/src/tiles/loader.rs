@@ -7,9 +7,17 @@
 //! `tile-loader.ts` with its workers; here the workers are threads that
 //! call the core directly. The render thread hands over what it wants with
 //! `want` and takes what landed with `landed`; it never waits on a worker.
+//!
+//! The tiles are parsed in a style (`TileStyle`), which `set_style`
+//! changes while the workers run: each takes the new one before its next
+//! tile, and every tile lands with the revision of the style it was parsed
+//! in, so the render thread can tell a tile of the old style from one of
+//! the new. The bytes come from the same cache and archive whatever the
+//! style: only the parse is done again.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -45,9 +53,19 @@ pub enum Outcome {
     Failed(ArchiveError),
 }
 
+/// The style the tiles are parsed in: the built-in style, by day or by night.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TileStyle {
+    #[default]
+    Day,
+    Night,
+}
+
 pub struct Landed {
     pub tile: T,
     pub outcome: Outcome,
+    /// The revision of the style it was parsed in (`TileLoader::style_revision`).
+    pub style_revision: u64,
     /// How long the worker spent on it, read and parse, in seconds.
     pub seconds: f64,
 }
@@ -67,6 +85,11 @@ struct Shared {
     cache: Option<DiskCache>,
     /// Whether the cache was checked against the archive's version, once its header was read.
     cache_checked: std::sync::Once,
+    /// The style the workers parse in, with its revision, bumped at each change.
+    style: Mutex<(u64, TileStyle)>,
+    /// Tiles sent and not taken by `landed` yet: counted before a worker
+    /// lets go of its tile, so `is_busy` never misses one in between.
+    unclaimed: AtomicUsize,
 }
 
 pub struct TileLoader {
@@ -75,10 +98,14 @@ pub struct TileLoader {
     workers: Vec<JoinHandle<()>>,
 }
 
-/// The parser a worker parses with: the default light style, without the
-/// labels and the relief, which this port does not draw yet.
-fn parser() -> TileMvtParser {
-    let style = ProtomapsBasemapMapStyle::default();
+/// The parser a worker parses with: the built-in style in `style`'s
+/// palette, without the labels and the relief, which this port does not
+/// draw yet.
+fn parser(style: TileStyle) -> TileMvtParser {
+    let style = match style {
+        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
+        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
+    };
     let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
     let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(Vec::new()), &LabelLanguage::default(), LabelFallbackPolicy::default());
     TileMvtParser::new(runtime, decisions, TileParseOptions::basic(false, 14))
@@ -112,7 +139,8 @@ fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
 }
 
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
-    let parser = parser();
+    let (mut revision, style) = *shared.style.lock().expect("not poisoned");
+    let mut parser = parser(style);
     loop {
         let tile = {
             let mut queue = shared.queue.lock().expect("not poisoned");
@@ -127,9 +155,16 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
                 queue = shared.wake.wait(queue).expect("not poisoned");
             }
         };
+        // The style changed since the last tile: this one is parsed in the new one.
+        let (current, style) = *shared.style.lock().expect("not poisoned");
+        if current != revision {
+            revision = current;
+            parser = self::parser(style);
+        }
         let started = std::time::Instant::now();
         let outcome = load(&shared, &parser, tile);
-        let sent = landed.send(Landed { tile, outcome, seconds: started.elapsed().as_secs_f64() });
+        shared.unclaimed.fetch_add(1, Ordering::SeqCst);
+        let sent = landed.send(Landed { tile, outcome, style_revision: revision, seconds: started.elapsed().as_secs_f64() });
         shared.queue.lock().expect("not poisoned").taken.remove(&key(tile));
         if sent.is_err() {
             return;
@@ -138,9 +173,17 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 }
 
 impl TileLoader {
-    /// A loader over an archive, with a disk cache when there is one, on `threads` threads.
-    pub fn new(archive: Archive, cache: Option<DiskCache>, threads: usize) -> TileLoader {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }), wake: Condvar::new(), archive, cache, cache_checked: std::sync::Once::new() });
+    /// A loader over an archive, with a disk cache when there is one, on `threads` threads, parsing in `style`.
+    pub fn new(archive: Archive, cache: Option<DiskCache>, threads: usize, style: TileStyle) -> TileLoader {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
+            wake: Condvar::new(),
+            archive,
+            cache,
+            cache_checked: std::sync::Once::new(),
+            style: Mutex::new((0, style)),
+            unclaimed: AtomicUsize::new(0),
+        });
         let (sender, landed) = channel();
         let workers = (0..threads.max(1))
             .map(|index| {
@@ -169,20 +212,48 @@ impl TileLoader {
         }
     }
 
+    /// Parses from now on in `style`: a worker takes it before its next
+    /// tile, and the tiles on their way land with the old revision. What
+    /// was wanted is dropped: the render thread asks again, in the new
+    /// style. Returns the new revision, the same one when the style is.
+    pub fn set_style(&self, style: TileStyle) -> u64 {
+        let mut current = self.shared.style.lock().expect("not poisoned");
+        if current.1 != style {
+            *current = (current.0 + 1, style);
+            self.shared.queue.lock().expect("not poisoned").wanted.clear();
+        }
+        current.0
+    }
+
+    /// The revision of the style the tiles are parsed in now.
+    pub fn style_revision(&self) -> u64 {
+        self.shared.style.lock().expect("not poisoned").0
+    }
+
     /// Whether a worker is on the tile.
     pub fn is_loading(&self, tile: T) -> bool {
         self.shared.queue.lock().expect("not poisoned").taken.contains(&key(tile))
     }
 
-    /// Whether anything is wanted or on its way.
+    /// Whether anything is wanted, on its way, or landed and not taken by
+    /// `landed` yet: a host that draws again while this says so takes in
+    /// every tile, the last one too.
     pub fn is_busy(&self) -> bool {
-        let queue = self.shared.queue.lock().expect("not poisoned");
-        !queue.wanted.is_empty() || !queue.taken.is_empty()
+        {
+            let queue = self.shared.queue.lock().expect("not poisoned");
+            if !queue.wanted.is_empty() || !queue.taken.is_empty() {
+                return true;
+            }
+        }
+        // A worker counts its tile before it lets go of it: with nothing taken, every sent tile is counted here.
+        self.shared.unclaimed.load(Ordering::SeqCst) > 0
     }
 
     /// The tiles that landed since the last call.
     pub fn landed(&self) -> Vec<Landed> {
-        self.landed.try_iter().collect()
+        let landed: Vec<Landed> = self.landed.try_iter().collect();
+        self.shared.unclaimed.fetch_sub(landed.len(), Ordering::SeqCst);
+        landed
     }
 
     /// The archive's deepest zoom, once a worker has read its header.

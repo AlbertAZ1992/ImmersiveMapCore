@@ -18,6 +18,12 @@
 //! - roads: the ground's ribbons, the road buckets nearest band first
 //!   (opaque, then blended), the roads' edge lines, the bridge overlay.
 //!
+//! A change of style (`set_style`) keeps the map drawn, as the web's
+//! `rebuildTiles` does since `7efe78c`: the tiles on screen stay as stale
+//! stand-ins, drawn as before but asked for again in the new style, each
+//! until its replacement lands. A tile of the old style landing after the
+//! change goes in only where nothing else is held, as a stand-in too.
+//!
 //! Not yet here: raster stand-ins for the far rings (their targets draw
 //! their geometry), the relief, the shadows and the fog (their uniforms are
 //! bound at strength zero), and the sphere.
@@ -30,6 +36,7 @@ use map_geo::matrix;
 use tile_parse::unification::{GroundStyleRun, RUN_ALPHA_OPAQUE, RUN_FLATTENED, RUN_LINES_CLASS};
 use wgpu::util::DeviceExt;
 
+use super::loader::TileStyle;
 use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, road_layer_pass, style_fade_progress};
 use super::loader::{Outcome, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
@@ -100,6 +107,8 @@ struct Resident {
     /// `None` for a tile the archive does not have: it is in, and draws nothing.
     gpu: Option<GpuTile>,
     last_used: u64,
+    /// Parsed in a style the map has left: drawn until its replacement lands, and asked for again.
+    stale: bool,
 }
 
 /// A source's draws this frame: one per (tile, wrap), finest first.
@@ -115,6 +124,8 @@ struct Source {
 pub struct TileStats {
     pub resident: usize,
     pub resident_bytes: u64,
+    /// Resident tiles of a style the map has left, drawn until their replacements land.
+    pub stale: usize,
     pub placements: usize,
     pub draws: usize,
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
@@ -333,6 +344,24 @@ impl FlatTilesSubsystem {
         self.stats
     }
 
+    /// Parses the tiles in `style` from now on, keeping the ones held as
+    /// stale stand-ins until the new ones land. Nothing happens when the
+    /// style is the one the tiles are in.
+    pub fn set_style(&mut self, style: TileStyle) {
+        let revision = self.loader.style_revision();
+        if self.loader.set_style(style) == revision {
+            return;
+        }
+        for resident in self.resident.values_mut() {
+            // A tile the archive does not have is missing in every style.
+            if resident.gpu.is_some() {
+                resident.stale = true;
+            }
+        }
+        // A tile that failed may well parse in another style.
+        self.failed.clear();
+    }
+
     /// Whether the loader has tiles to bring in: the host draws again when they land.
     pub fn is_loading(&self) -> bool {
         self.loader.is_busy()
@@ -342,12 +371,18 @@ impl FlatTilesSubsystem {
     fn take_landed(&mut self) {
         self.stats.landed = 0;
         self.stats.slowest_load = 0.0;
+        let revision = self.loader.style_revision();
         for landed in self.loader.landed() {
             let tile_key = key(landed.tile);
+            // Parsed in a style the map has left: a stand-in where nothing is held, else of no use.
+            let stale = landed.style_revision != revision;
+            if stale && self.resident.contains_key(&tile_key) {
+                continue;
+            }
             match landed.outcome {
                 Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &prepared.arena, &prepared.meta) {
                     Ok(gpu) => {
-                        self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock });
+                        self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale });
                         self.failed.remove(&tile_key);
                     }
                     Err(why) => {
@@ -356,7 +391,7 @@ impl FlatTilesSubsystem {
                     }
                 },
                 Outcome::Missing => {
-                    self.resident.insert(tile_key, Resident { gpu: None, last_used: self.use_clock });
+                    self.resident.insert(tile_key, Resident { gpu: None, last_used: self.use_clock, stale: false });
                 }
                 Outcome::Failed(error) => {
                     let retry = matches!(error, super::archive::ArchiveError::Unreachable(_));
@@ -369,7 +404,7 @@ impl FlatTilesSubsystem {
         }
     }
 
-    /// Asks the loader for the targets not in yet, in the coverage's order.
+    /// Asks the loader for the targets not in yet, or in only as stale stand-ins, in the coverage's order.
     fn want(&mut self, targets: &[(Slot, Rules)]) {
         let now = Instant::now();
         let mut seen = std::collections::HashSet::new();
@@ -377,7 +412,7 @@ impl FlatTilesSubsystem {
             .iter()
             .map(|(slot, _)| slot.tile)
             .filter(|tile| seen.insert(key(*tile)))
-            .filter(|tile| !self.resident.contains_key(&key(*tile)))
+            .filter(|tile| self.resident.get(&key(*tile)).is_none_or(|resident| resident.stale))
             .filter(|tile| match self.failed.get(&key(*tile)) {
                 Some(&(when, retry)) => retry && now.duration_since(when) >= RETRY_AFTER,
                 None => true,
@@ -404,6 +439,7 @@ impl FlatTilesSubsystem {
         }
         self.stats.resident = self.resident.len();
         self.stats.resident_bytes = total;
+        self.stats.stale = self.resident.values().filter(|resident| resident.stale).count();
     }
 
     /// One draw record (`writeDraw`): the tile's model matrix, its depth band, its alpha and its dash scale.

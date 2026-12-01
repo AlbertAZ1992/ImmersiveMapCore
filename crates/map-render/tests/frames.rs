@@ -211,3 +211,49 @@ fn the_fixture_tiles_of_moscow_load_and_draw_the_ground_and_the_roads() {
     let panned = validated_frame(&mut engine);
     assert!(panned.tile_stats.placements > 0);
 }
+
+/// The mean light of a frame's pixels in the middle of the view, 0 to 255.
+fn middle_light(pixels: &[u8]) -> f64 {
+    let middle: Vec<usize> = (700..1220).flat_map(|y| (300..780).map(move |x| (y * 1080 + x) * 4)).collect();
+    middle.iter().map(|&at| (pixels[at] as f64 + pixels[at + 1] as f64 + pixels[at + 2] as f64) / 3.0).sum::<f64>() / middle.len() as f64
+}
+
+#[test]
+fn night_and_day_switch_with_the_map_kept_on_screen() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the tile frame test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let Some(mut engine) = engine() else { return };
+    engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
+    let day = frame_with_tiles(&mut engine);
+    let day_pixels = engine.read_pixels().expect("an offscreen frame");
+    assert!(!engine.is_night());
+
+    // The first frame after the switch draws every tile it drew, as it drew
+    // it: the tiles stay as stand-ins, and none is blank meanwhile.
+    engine.set_night(true);
+    assert!(engine.is_night());
+    let switched = validated_frame(&mut engine);
+    assert_eq!(switched.tile_stats.placements, day.tile_stats.placements, "{switched:?}");
+    assert_eq!(switched.tile_stats.draws, day.tile_stats.draws, "{switched:?}");
+    assert!(switched.tile_stats.stale > 0, "the tiles held are stand-ins now: {switched:?}");
+    assert!(engine.is_loading(), "the tiles are asked for again in the night's palette");
+    let switched_pixels = engine.read_pixels().expect("an offscreen frame");
+    assert_eq!(middle_light(&switched_pixels), middle_light(&day_pixels), "the map stays as it was until the night's tiles land");
+
+    // Once they land, no stand-in is left, and the map is the night's: dark.
+    let night = frame_with_tiles(&mut engine);
+    assert_eq!(night.tile_stats.stale, 0, "{night:?}");
+    assert_eq!(night.tile_stats.draws, day.tile_stats.draws, "the same map in another palette: {night:?}");
+    let night_pixels = engine.read_pixels().expect("an offscreen frame");
+    keep_frame(&night_pixels, 1080, 1920, "moscow-z14-night");
+    let (day_light, night_light) = (middle_light(&day_pixels), middle_light(&night_pixels));
+    // About 43 against 227 by day: the night palette's own values, written as they are.
+    assert!(night_light < day_light * 0.3, "the night is dark: {night_light:.0} against {day_light:.0} by day");
+
+    // And back to day: the very frame the day drew.
+    engine.set_night(false);
+    frame_with_tiles(&mut engine);
+    assert!(engine.read_pixels().expect("an offscreen frame") == day_pixels, "the day again is the day's frame");
+}

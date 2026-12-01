@@ -12,6 +12,11 @@
 //! when asked for, the coverage itself as squares coloured by their zoom
 //! (`tile_grid`). The map is the plane at every zoom until the globe's draw
 //! is ported.
+//!
+//! The map is drawn by day or by night (`set_night`, the web's
+//! `ImmersiveMapSettings.night`): the built-in style's palettes. A switch
+//! keeps the map on screen while its tiles are parsed again in the other
+//! palette (`FlatTilesSubsystem::set_style`).
 
 use map_camera::controller::{CameraPositionError, CameraStateController};
 use map_camera::flight::{CameraFlightAnimator, FlightAltitude, FlightRoute};
@@ -27,7 +32,7 @@ use crate::render_layer::{RenderPassAvailability, RenderSurfaceMode};
 use crate::tile_grid::TileGridSubsystem;
 use crate::tiles::archive::{Archive, ByteRanges, FileRanges, HttpRanges};
 use crate::tiles::cache::DiskCache;
-use crate::tiles::loader::TileLoader;
+use crate::tiles::loader::{TileLoader, TileStyle};
 use crate::tiles::subsystem::{FlatTilesSubsystem, TileStats};
 
 /// The hosted archive the web's map reads by default (`ImmersiveMapTilesService.tileArchiveURL`).
@@ -67,11 +72,20 @@ impl TileSettings {
         let archive = Archive::new(ranges);
         // Named by the archive's identity alone: made without the network, read offline.
         let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &archive.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
-        TileLoader::new(archive, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads))
+        TileLoader::new(archive, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day)
     }
 }
-/// The colour behind the map: the sky's, until the sky is drawn.
-const CLEAR_COLOR: wgpu::Color = wgpu::Color { r: 0.62, g: 0.74, b: 0.86, a: 1.0 };
+/// The colour behind the map, until the sky and the fog are drawn: what
+/// shows above the horizon and under a tile not in yet, in sRGB as the
+/// target takes it. By day the light blue it has shown; by night the night
+/// air's horizon (the web's `nightFogSettings.horizonColor`), where the
+/// web's fog takes the far ground and its sky meets the line.
+fn clear_color(style: TileStyle) -> wgpu::Color {
+    match style {
+        TileStyle::Day => wgpu::Color { r: 0.81, g: 0.87, b: 0.94, a: 1.0 },
+        TileStyle::Night => wgpu::Color { r: 0.09, g: 0.12, b: 0.22, a: 1.0 },
+    }
+}
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -119,6 +133,7 @@ pub struct MapEngine {
     target: Target,
     frame_engine: FrameEngine,
     flat_tiles: FlatTilesSubsystem,
+    style: TileStyle,
     tile_grid: TileGridSubsystem,
     show_tile_grid: bool,
     frame_number: u64,
@@ -176,6 +191,13 @@ impl MapEngine {
             .map_err(|error| EngineError::NoAdapter(error.to_string()))?;
         let gpu = GpuContext::new(&adapter).await.map_err(|error| EngineError::NoDevice(error.to_string()))?;
         let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or_else(|| EngineError::Surface("the adapter has no format for it".to_owned()))?;
+        // A format that is not sRGB, as the web's canvas: the shaders write
+        // colours already in sRGB, which an sRGB target would encode again,
+        // every colour lighter than the style's.
+        match surface.get_capabilities(&adapter).formats.into_iter().find(|format| !format.is_srgb()) {
+            Some(format) => config.format = format,
+            None => log::warn!("the surface has only sRGB formats: the colours draw lighter than the style's"),
+        }
         // Frames are drawn on demand and shown at the display's pace.
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
@@ -191,7 +213,8 @@ impl MapEngine {
             .await
             .map_err(|error| EngineError::NoAdapter(error.to_string()))?;
         let gpu = GpuContext::new(&adapter).await.map_err(|error| EngineError::NoDevice(error.to_string()))?;
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        // Not sRGB, as the surface's: the shaders write colours already in sRGB.
+        let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame"),
             size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
@@ -212,10 +235,22 @@ impl MapEngine {
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, tile_grid, show_tile_grid: false, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default() }
     }
 
     /// Draws the coverage over the map, each tile a square coloured by its zoom: the debug view of the tiles.
+    /// Draws the map by night, or by day again. The tiles on screen stay
+    /// until the ones in the new palette land, so the map never stands
+    /// blank; the host draws frames while `is_loading` says so.
+    pub fn set_night(&mut self, night: bool) {
+        self.style = if night { TileStyle::Night } else { TileStyle::Day };
+        self.flat_tiles.set_style(self.style);
+    }
+
+    pub fn is_night(&self) -> bool {
+        self.style == TileStyle::Night
+    }
+
     pub fn set_tile_grid_visible(&mut self, visible: bool) {
         self.show_tile_grid = visible;
     }
@@ -373,7 +408,7 @@ impl MapEngine {
         let projection_view = matrix::multiply(&RenderCamera::gpu_clip_depth_adjustment(), &view.camera.projection_view).map(|value| value as f32);
         self.frame_number += 1;
         let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view };
-        let setup = FrameSetup { availability: availability(), clear_color: CLEAR_COLOR };
+        let setup = FrameSetup { availability: availability(), clear_color: clear_color(self.style) };
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.flat_tiles];
         if self.show_tile_grid {
             subsystems.push(&mut self.tile_grid);
