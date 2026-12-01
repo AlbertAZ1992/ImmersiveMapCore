@@ -12,12 +12,20 @@
 //! - `RoadOpaque` / `RoadBlended`: the road ribbons, the rank written under a strict test.
 //! - `RoadEdgeLines`: the roads' one-pixel edge lines, line primitives.
 //!
-//! The layouts are the web's, less the globe's binding (frame binding 3),
-//! which only the sphere's shaders read. The relief's variants are left
-//! out until the relief is ported: every class binds the relief's empty
-//! group, as the web does on the plane.
+//! The globe's classes (`tile-sphere-pipeline.ts`): one shader
+//! (tile-sphere.wgsl), each class on the resting sphere and through the
+//! unroll (`kGlobeMorph`), under the plane's depth-stencil states. The
+//! placement marks on the sphere are a tile's grid through
+//! tile-raster-sphere.wgsl, so they lie where the ground lies. The sphere's
+//! modules are the variant of the unroll's cut the device runs: a clip
+//! distance where it has `clip-distances`, a discard elsewhere.
+//!
+//! The layouts are the web's. The relief's variants are left out until
+//! the relief is ported: every flat class binds the relief's empty group,
+//! as the web does on the plane.
 
 use crate::frame::FrameFormats;
+use crate::globe::GLOBE_FRAME_BYTES;
 
 /// The flat tile shader, put together as the web does: the libraries its
 /// `// requires:` line names, then the tile shader.
@@ -27,6 +35,14 @@ pub fn tile_shader() -> String {
 
 pub fn placement_shader() -> &'static str {
     map_shaders::source("tile/shaders/placement.wgsl").expect("map-shaders has the placement shader")
+}
+
+/// A module that draws on the globe's surface, in the variant of the
+/// unroll's cut the device runs (`globeModuleSource`): its `// requires:`
+/// line puts the clip-distances directive, the libraries and the globe first.
+pub fn globe_shader(path: &str, clip_distances: bool) -> String {
+    let module = map_shaders::module(path).unwrap_or_else(|error| panic!("{error}"));
+    map_shaders::clip_distance_variant(&module, clip_distances)
 }
 
 /// Byte sizes of the uniforms and records the shaders read, checked against
@@ -47,6 +63,43 @@ pub mod stencil {
     pub const PRIORITY_MASK: u32 = 0x3f;
     /// The standing surfaces raise it as they draw: nothing lying on the ground paints over them.
     pub const SURFACE_MASK_BIT: u32 = 0x80;
+}
+
+/// The globe's tile classes (`SphereTileClass`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SphereTileClass {
+    OpaqueFills,
+    Fills,
+    /// The line ribbons whole.
+    Ribbons,
+    /// The two phases a frame with a veiled stroke draws its ribbons in:
+    /// the cores write the rank under a strict test, the feathers blend over them.
+    RibbonCores,
+    RibbonFeathers,
+}
+
+impl SphereTileClass {
+    pub const ALL: [SphereTileClass; 5] = [SphereTileClass::OpaqueFills, SphereTileClass::Fills, SphereTileClass::Ribbons, SphereTileClass::RibbonCores, SphereTileClass::RibbonFeathers];
+
+    /// The plane's class whose depth-stencil state it draws under.
+    fn depth_stencil_class(self) -> FlatTileClass {
+        match self {
+            SphereTileClass::OpaqueFills => FlatTileClass::OpaqueFills,
+            SphereTileClass::Fills => FlatTileClass::Fills,
+            SphereTileClass::Ribbons | SphereTileClass::RibbonFeathers => FlatTileClass::Lines,
+            SphereTileClass::RibbonCores => FlatTileClass::RoadOpaque,
+        }
+    }
+
+    fn constants(self, morph: bool) -> [(&'static str, f64); 3] {
+        let flag = |on: bool| if on { 1.0 } else { 0.0 };
+        let phase = match self {
+            SphereTileClass::RibbonCores => 1.0,
+            SphereTileClass::RibbonFeathers => 2.0,
+            _ => 0.0,
+        };
+        [("kGlobeMorph", flag(morph)), ("kTileLineFields", flag(!matches!(self, SphereTileClass::OpaqueFills | SphereTileClass::Fills))), ("kTileSphereRibbonPhase", phase)]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -114,6 +167,7 @@ const TILE_BLEND: wgpu::BlendState = wgpu::BlendState {
 };
 
 pub struct FlatTilePipelines {
+    /// The frame's uniforms (group 0), the globe's at binding 3 among them.
     pub frame_layout: wgpu::BindGroupLayout,
     pub draw_layout: wgpu::BindGroupLayout,
     pub styles_layout: wgpu::BindGroupLayout,
@@ -121,7 +175,14 @@ pub struct FlatTilePipelines {
     classes: Vec<(FlatTileClass, wgpu::RenderPipeline)>,
     /// The placement prepass on the plane.
     pub placement: wgpu::RenderPipeline,
+    /// The globe's classes, resting and through the unroll.
+    sphere_classes: Vec<((SphereTileClass, bool), wgpu::RenderPipeline)>,
+    /// The placement marks on the sphere: resting (0) and through the unroll (1).
+    sphere_placement: [wgpu::RenderPipeline; 2],
 }
+
+/// A grid vertex (`RasterTileGrid`): x, y in tile units.
+const GRID_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 1] = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 }];
 
 fn uniform(binding: u32, visibility: wgpu::ShaderStages, size: u64) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(size) }, count: None }
@@ -140,7 +201,8 @@ fn sampler(binding: u32, visibility: wgpu::ShaderStages, kind: wgpu::SamplerBind
 }
 
 impl FlatTilePipelines {
-    pub fn new(device: &wgpu::Device, formats: FrameFormats) -> FlatTilePipelines {
+    /// The pipelines for `formats`, the sphere's in the clip-distance variant `clip_distances` says the device runs.
+    pub fn new(device: &wgpu::Device, formats: FrameFormats, clip_distances: bool) -> FlatTilePipelines {
         use wgpu::ShaderStages as S;
         let both = S::VERTEX | S::FRAGMENT;
         let float = wgpu::TextureSampleType::Float { filterable: true };
@@ -151,6 +213,8 @@ impl FlatTilePipelines {
                 uniform(1, both, OVERVIEW_FADE_BYTES),
                 // The ground fog, mixed in by every ground fragment.
                 uniform(2, S::FRAGMENT, GROUND_FOG_BYTES),
+                // The globe: its composed matrices, the unroll, the light (`GlobeFrame`).
+                uniform(3, both, GLOBE_FRAME_BYTES),
                 // The ground's shadows: the frame's shadow uniform, the ground shadow mask and its sampler,
                 uniform(4, S::FRAGMENT, SHADOW_BYTES),
                 texture(5, S::FRAGMENT, float, wgpu::TextureViewDimension::D2),
@@ -236,7 +300,88 @@ impl FlatTilePipelines {
             multiview_mask: None,
             cache: None,
         });
-        FlatTilePipelines { frame_layout, draw_layout, styles_layout, relief_layout, classes, placement }
+
+        // The globe's classes. Every tile triangle is counter-clockwise and
+        // the sphere does not mirror: culling back faces removes the far
+        // side of the planet by orientation alone.
+        let sphere_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tile sphere"), bind_group_layouts: &[Some(&frame_layout), Some(&draw_layout), Some(&styles_layout)], immediate_size: 0 });
+        let sphere_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tile sphere"), source: wgpu::ShaderSource::Wgsl(globe_shader("tile/shaders/tile-sphere.wgsl", clip_distances).into()) });
+        let culled = wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode: Some(wgpu::Face::Back), ..Default::default() };
+        let mut sphere_classes = Vec::new();
+        for class in SphereTileClass::ALL {
+            for morph in [false, true] {
+                let constants = class.constants(morph);
+                let options = wgpu::PipelineCompilationOptions { constants: &constants, zero_initialize_workgroup_memory: false };
+                let blended = class != SphereTileClass::OpaqueFills;
+                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(&format!("tile sphere {class:?}{}", if morph { " morph" } else { "" })),
+                    layout: Some(&sphere_layout),
+                    vertex: wgpu::VertexState {
+                        module: &sphere_module,
+                        entry_point: Some("tileSphereVertex"),
+                        compilation_options: options.clone(),
+                        buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &TILE_VERTEX_ATTRIBUTES[..4] })],
+                    },
+                    primitive: culled,
+                    depth_stencil: Some(class.depth_stencil_class().depth_stencil(formats.world_depth_stencil)),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &sphere_module,
+                        entry_point: Some("tileSphereFragment"),
+                        compilation_options: options,
+                        targets: &[Some(wgpu::ColorTargetState { format: formats.color, blend: blended.then_some(TILE_BLEND), write_mask: wgpu::ColorWrites::ALL })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                sphere_classes.push(((class, morph), pipeline));
+            }
+        }
+
+        // The sphere's marks: a tile's grid where the ground lies, the plane's stencil write.
+        let grid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("placement sphere"), source: wgpu::ShaderSource::Wgsl(globe_shader("tile/shaders/tile-raster-sphere.wgsl", clip_distances).into()) });
+        let sphere_placement = [false, true].map(|morph| {
+            let constants = [("kGlobeMorph", if morph { 1.0 } else { 0.0 })];
+            let options = wgpu::PipelineCompilationOptions { constants: &constants, zero_initialize_workgroup_memory: false };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if morph { "placement stencil sphere morph" } else { "placement stencil sphere" }),
+                layout: Some(&placement_layout),
+                vertex: wgpu::VertexState {
+                    module: &grid_module,
+                    entry_point: Some("tileRasterSphereVertex"),
+                    compilation_options: options.clone(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &GRID_VERTEX_ATTRIBUTES })],
+                },
+                primitive: culled,
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: formats.world_depth_stencil,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState { front: mark, back: mark, read_mask: 0, write_mask: stencil::PRIORITY_MASK },
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &grid_module,
+                    entry_point: Some("placementSphereFragment"),
+                    compilation_options: options,
+                    targets: &[Some(wgpu::ColorTargetState { format: formats.color, blend: None, write_mask: wgpu::ColorWrites::empty() })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        FlatTilePipelines { frame_layout, draw_layout, styles_layout, relief_layout, classes, placement, sphere_classes, sphere_placement }
+    }
+
+    /// A globe class, through the unroll when `morph`.
+    pub fn sphere(&self, class: SphereTileClass, morph: bool) -> &wgpu::RenderPipeline {
+        &self.sphere_classes.iter().find(|(key, _)| *key == (class, morph)).expect("every sphere class is built").1
+    }
+
+    /// The sphere's placement marks, through the unroll when `morph`.
+    pub fn sphere_placement(&self, morph: bool) -> &wgpu::RenderPipeline {
+        &self.sphere_placement[usize::from(morph)]
     }
 
     pub fn pipeline(&self, class: FlatTileClass) -> &wgpu::RenderPipeline {

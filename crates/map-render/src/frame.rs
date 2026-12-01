@@ -30,6 +30,9 @@ pub struct FrameContext<'a> {
     pub view: &'a View<'a>,
     /// The projection-view the GPU draws with, its depth in the GPU's range.
     pub projection_view: [f32; 16],
+    /// How far the globe's look has been handed over to the plane's
+    /// (`PresentationSettings::air_handover` at the geometry's transition).
+    pub globe_handover: f64,
 }
 
 /// A feature's drawing, the web's `RenderSubsystem`.

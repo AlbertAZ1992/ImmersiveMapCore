@@ -13,6 +13,7 @@
 
 pub mod engine;
 pub mod frame;
+pub mod globe;
 pub mod gpu;
 pub mod render_layer;
 mod tile_grid;

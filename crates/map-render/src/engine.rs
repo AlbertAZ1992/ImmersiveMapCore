@@ -120,6 +120,8 @@ pub struct FrameStats {
     pub coverage_version: u32,
     /// The tiles: resident, placed, landed in this frame, and whether more are on their way.
     pub tile_stats: TileStats,
+    /// Drawn on the globe, resting or unrolling, rather than the plane.
+    pub spherical: bool,
 }
 
 /// Where the frames go: a window's surface, or a texture for a host with no window.
@@ -174,12 +176,16 @@ pub const DOUBLE_TAP_FLIGHT_DURATION: f64 = 0.35;
 
 /// What a frame draws before the subsystems add theirs: the plane, with
 /// nothing of the layers whose content is not ported yet.
-fn availability() -> RenderPassAvailability {
-    RenderPassAvailability { render_surface_mode: RenderSurfaceMode::Flat, labels_enabled: false, pins_enabled: false, debug_overlay_enabled: false, starfield_enabled: false, scene_models_enabled: false, app_layers_enabled: false, tile_grid_enabled: false }
+fn availability(surface: map_camera::SurfaceMode) -> RenderPassAvailability {
+    let render_surface_mode = match surface {
+        map_camera::SurfaceMode::Flat => RenderSurfaceMode::Flat,
+        map_camera::SurfaceMode::Spherical => RenderSurfaceMode::Spherical,
+    };
+    RenderPassAvailability { render_surface_mode, labels_enabled: false, pins_enabled: false, debug_overlay_enabled: false, starfield_enabled: false, scene_models_enabled: false, app_layers_enabled: false, tile_grid_enabled: false }
 }
 
 fn view_settings() -> ViewSettings {
-    ViewSettings { presentation: PresentationSettings { is_globe_enabled: false, ..PresentationSettings::default() }, maximum_zoom_level: 15, raster_band_margin_share: 0.0, rule_sets: RingRuleSets::default() }
+    ViewSettings { presentation: PresentationSettings::default(), maximum_zoom_level: 15, raster_band_margin_share: 0.0, rule_sets: RingRuleSets::default() }
 }
 
 impl MapEngine {
@@ -231,7 +237,7 @@ impl MapEngine {
     fn new(gpu: GpuContext, target: Target, format: wgpu::TextureFormat, width: u32, height: u32, pixels_per_point: f64, tiles: &TileSettings) -> MapEngine {
         let formats = FrameFormats { color: format, world_depth_stencil: gpu.capabilities.depth_stencil_format(), overlay_depth: wgpu::TextureFormat::Depth32Float };
         let tile_grid = TileGridSubsystem::new(&gpu.device, formats);
-        let flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader());
+        let flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(), gpu.capabilities.clip_distances);
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
@@ -386,9 +392,9 @@ impl MapEngine {
     pub fn render(&mut self) -> Result<FrameStats, EngineError> {
         let input = ViewInput { camera_state: self.camera.camera_state(), planning_zoom: self.camera.planning_zoom(), draw_width: self.width as f64, draw_height: self.height as f64, forced_surface: None, relief_heights: None };
         let Some(view) = self.view.resolve(&self.settings, &input) else {
-            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default() });
+            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false });
         };
-        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default() };
+        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical };
         let (frame, texture_view) = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -407,8 +413,8 @@ impl MapEngine {
         // The GPU's far plane is far past the CPU's, which the coverage is cut by.
         let projection_view = matrix::multiply(&RenderCamera::gpu_clip_depth_adjustment(), &view.camera.projection_view).map(|value| value as f32);
         self.frame_number += 1;
-        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view };
-        let setup = FrameSetup { availability: availability(), clear_color: clear_color(self.style) };
+        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover: self.settings.presentation.air_handover(view.presentation.globe.transition) };
+        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: clear_color(self.style) };
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.flat_tiles];
         if self.show_tile_grid {
             subsystems.push(&mut self.tile_grid);

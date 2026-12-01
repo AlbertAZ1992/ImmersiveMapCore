@@ -257,3 +257,84 @@ fn night_and_day_switch_with_the_map_kept_on_screen() {
     frame_with_tiles(&mut engine);
     assert!(engine.read_pixels().expect("an offscreen frame") == day_pixels, "the day again is the day's frame");
 }
+
+/// The share of a frame's pixels, sampled on a grid, that are the background (the frame's clear colour).
+fn background_share(pixels: &[u8], region: (usize, usize, usize, usize)) -> f64 {
+    let (x0, y0, x1, y1) = region;
+    let mut total = 0;
+    let mut background = 0;
+    for y in (y0..y1).step_by(8) {
+        for x in (x0..x1).step_by(8) {
+            let at = (y * 1080 + x) * 4;
+            total += 1;
+            if pixels[at..at + 3].iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+                background += 1;
+            }
+        }
+    }
+    background as f64 / total as f64
+}
+
+#[test]
+fn the_globe_draws_its_tiles_round_and_lit() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the globe frame test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let Some(mut engine) = engine() else { return };
+    // The whole planet over Moscow, the fixtures' tiles of zooms 0 to 2.
+    engine.set_camera_position(55.75, 37.62, 0.5, 0.0, 0.0).expect("the globe");
+    let stats = frame_with_tiles(&mut engine);
+    assert!(stats.spherical, "zoom 0.5 is the globe: {stats:?}");
+    assert!(stats.tile_stats.placements > 0 && stats.tile_stats.draws > stats.tile_stats.placements, "the marks and the ground: {stats:?}");
+    let pixels = engine.read_pixels().expect("an offscreen frame");
+    keep_frame(&pixels, 1080, 1920, "globe-z0.5");
+    // Round: space in the corners, the planet in the middle.
+    assert!(background_share(&pixels, (0, 0, 120, 120)) > 0.99, "a corner is off the planet");
+    assert!(background_share(&pixels, (440, 860, 640, 1060)) < 0.01, "the middle is the planet");
+    // The sun over the Atlantic leaves Asia, east of Moscow, toward the night: the east limb is darker than the west.
+    let light = |x0: usize, x1: usize| {
+        let (mut sum, mut count) = (0.0f64, 0.0f64);
+        for y in (900..1020).step_by(4) {
+            for x in (x0..x1).step_by(4) {
+                let at = (y * 1080 + x) * 4;
+                if !pixels[at..at + 3].iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+                    sum += (pixels[at] as f64 + pixels[at + 1] as f64 + pixels[at + 2] as f64) / 3.0;
+                    count += 1.0;
+                }
+            }
+        }
+        sum / count.max(1.0)
+    };
+    let (west, east) = (light(200, 380), light(700, 880));
+    assert!(east < west - 10.0, "the night side is darker: east {east:.0}, west {west:.0}");
+
+    // What a frame of the globe costs here, its tiles in: measured, not asserted.
+    let started = Instant::now();
+    for _ in 0..20 {
+        engine.render().expect("a frame");
+        let _ = engine.read_pixels();
+    }
+    eprintln!("globe frame: {:.1} ms, read back included", started.elapsed().as_secs_f64() * 1000.0 / 20.0);
+
+    // Nearer, the globe still, and the planet fills the view.
+    engine.set_camera_position(55.75, 37.62, 4.5, 0.0, 0.0).expect("nearer");
+    let near = frame_with_tiles(&mut engine);
+    assert!(near.spherical, "{near:?}");
+    let pixels = engine.read_pixels().expect("an offscreen frame");
+    keep_frame(&pixels, 1080, 1920, "globe-z4.5");
+    assert!(background_share(&pixels, (0, 0, 1080, 1920)) < 0.01, "the planet fills the view at zoom 4.5");
+}
+
+#[test]
+fn the_unroll_draws_through_the_morph_and_lands_on_the_plane() {
+    let Some(mut engine) = engine() else { return };
+    // The unroll's pipelines, marks and ground (the fixtures have no tiles here: they draw what is resident), validated frame by frame.
+    for zoom in [5.9, 6.2, 6.6, 6.95] {
+        engine.set_camera_position(55.75, 37.62, zoom, 0.3, 0.4).expect("the unroll");
+        let stats = validated_frame(&mut engine);
+        assert!(stats.spherical, "zoom {zoom} is the globe's unroll: {stats:?}");
+    }
+    engine.set_camera_position(55.75, 37.62, 7.5, 0.0, 0.0).expect("past it");
+    assert!(!validated_frame(&mut engine).spherical, "zoom 7.5 is the plane");
+}

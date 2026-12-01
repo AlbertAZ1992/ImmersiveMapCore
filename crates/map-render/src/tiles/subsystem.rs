@@ -24,6 +24,13 @@
 //! until its replacement lands. A tile of the old style landing after the
 //! change goes in only where nothing else is held, as a stand-in too.
 //!
+//! On the globe (the presentation's sphere, resting or unrolling) the same
+//! placements draw through the sphere's classes (`GlobeVectorSurfaceDrawer`):
+//! the prepass marks each placement's grid where the ground lies, and every
+//! unique source draws its ground layer whole, finest first, the
+//! tile-priority stencil keeping it to the slots the planner gave it. Below
+//! zoom 8 a tile's whole drawable content lives in its ground layer.
+//!
 //! Not yet here: raster stand-ins for the far rings (their targets draw
 //! their geometry), the relief, the shadows and the fog (their uniforms are
 //! bound at strength zero), and the sphere.
@@ -37,6 +44,10 @@ use tile_parse::unification::{GroundStyleRun, RUN_ALPHA_OPAQUE, RUN_FLATTENED, R
 use wgpu::util::DeviceExt;
 
 use super::loader::TileStyle;
+use super::pipelines::SphereTileClass;
+use crate::globe::{self, GlobeFrameConstants, GlobeLight, GlobeLightSettings};
+use map_camera::SurfaceMode;
+use tile_parse::unification::RUN_SPHERE_VEILED;
 use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, road_layer_pass, style_fade_progress};
 use super::loader::{Outcome, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
@@ -111,6 +122,70 @@ struct Resident {
     stale: bool,
 }
 
+/// One draw on the globe: a span of a source's ground layer in a sphere class.
+#[derive(Debug, Clone, Copy)]
+struct SphereDraw {
+    class: SphereTileClass,
+    tile: TileKey,
+    first_index: u32,
+    count: u32,
+    base_vertex: i32,
+    instance: u32,
+    stencil: u32,
+}
+
+/// A tile's grid on the GPU (`RasterTileGridMesh`).
+struct GridMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+    index_format: wgpu::IndexFormat,
+}
+
+/// The cells a side of a tile's grid on the sphere (`RasterTileGrid.cells`):
+/// the vector ground's split where the sphere needs one, so the marks bend
+/// as the ground does, and 16 where it does not.
+pub fn grid_cells(tile_zoom: i32) -> u32 {
+    const MINIMUM_CELLS: u32 = 16;
+    match tile_parse::ground_subdivider::step_for_tile_zoom(tile_zoom) {
+        Some(step) => MINIMUM_CELLS.max((4096 / step) as u32),
+        None => MINIMUM_CELLS,
+    }
+}
+
+/// A grid of `cells` cells a side (`RasterTileGrid.geometry`): x, y in tile
+/// units row by row from the tile's south edge, two counter-clockwise
+/// triangles a cell. The indices are 32-bit past 255 cells a side.
+pub fn grid_geometry(cells: u32) -> (Vec<f32>, Vec<u32>) {
+    let n = cells.clamp(1, 256);
+    let side = n + 1;
+    let mut vertices = Vec::with_capacity((side * side * 2) as usize);
+    for row in 0..=n {
+        for column in 0..=n {
+            vertices.push(column as f32 / n as f32 * 4096.0);
+            vertices.push(row as f32 / n as f32 * 4096.0);
+        }
+    }
+    let mut indices = Vec::with_capacity((n * n * 6) as usize);
+    for row in 0..n {
+        for column in 0..n {
+            let south_west = row * side + column;
+            let (south_east, north_west) = (south_west + 1, south_west + side);
+            indices.extend_from_slice(&[south_west, south_east, north_west + 1, south_west, north_west + 1, north_west]);
+        }
+    }
+    (vertices, indices)
+}
+
+/// The spans of each run passing `filter`, from the highest rank down: the
+/// order the ribbon cores draw in (`highestRankFirstSpans`).
+fn highest_rank_first_spans(layer: &GpuGeometryLayer, filter: impl Fn(&GroundStyleRun) -> bool) -> Vec<(u32, u32)> {
+    if layer.index_count == 0 {
+        return Vec::new();
+    }
+    layer.runs.iter().rev().filter(|run| run.index_count > 0 && filter(run)).map(|run| (run.index_start, run.index_count)).collect()
+}
+
 /// A source's draws this frame: one per (tile, wrap), finest first.
 struct Source {
     tile: T,
@@ -147,6 +222,15 @@ pub struct FlatTilesSubsystem {
 
     camera_buffer: wgpu::Buffer,
     overview_fade_buffer: wgpu::Buffer,
+    globe_buffer: wgpu::Buffer,
+    /// The globe's grids by their cells a side.
+    grids: HashMap<u32, GridMesh>,
+    /// This frame is on the globe, and through the unroll.
+    sphere: bool,
+    morph: bool,
+    /// The sphere's placement marks: draw record, stencil reference, grid cells.
+    sphere_marks: Vec<(u32, u32, u32)>,
+    sphere_draws: Vec<SphereDraw>,
     frame_group: wgpu::BindGroup,
     relief_group: wgpu::BindGroup,
     draws_buffer: wgpu::Buffer,
@@ -261,10 +345,12 @@ fn visible_run_spans(layer: &GpuGeometryLayer, camera_zoom: f32, filter: impl Fn
 }
 
 impl FlatTilesSubsystem {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader) -> FlatTilesSubsystem {
-        let pipelines = FlatTilePipelines::new(device, formats);
+    /// The tiles of `loader`, drawn for `formats`, the globe's in the clip-distance variant `clip_distances` says the device runs.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader, clip_distances: bool) -> FlatTilesSubsystem {
+        let pipelines = FlatTilePipelines::new(device, formats, clip_distances);
         let camera_buffer = zeroed_uniform(device, "tile camera", pipelines::CAMERA_BYTES);
         let overview_fade_buffer = zeroed_uniform(device, "tile overview fade", pipelines::OVERVIEW_FADE_BYTES);
+        let globe_buffer = zeroed_uniform(device, "globe", globe::GLOBE_FRAME_BYTES);
         // The fog and the shadows at strength zero, until they are ported.
         let fog_buffer = zeroed_uniform(device, "ground fog", pipelines::GROUND_FOG_BYTES);
         let shadow_buffer = zeroed_uniform(device, "shadow", pipelines::SHADOW_BYTES);
@@ -294,6 +380,7 @@ impl FlatTilesSubsystem {
                 buffer(0, &camera_buffer),
                 buffer(1, &overview_fade_buffer),
                 buffer(2, &fog_buffer),
+                buffer(3, &globe_buffer),
                 buffer(4, &shadow_buffer),
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&shadow_mask) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&linear) },
@@ -328,6 +415,12 @@ impl FlatTilesSubsystem {
             use_clock: 0,
             camera_buffer,
             overview_fade_buffer,
+            globe_buffer,
+            grids: HashMap::new(),
+            sphere: false,
+            morph: false,
+            sphere_marks: Vec::new(),
+            sphere_draws: Vec::new(),
             frame_group,
             relief_group,
             draws_buffer,
@@ -587,6 +680,170 @@ impl FlatTilesSubsystem {
         }
     }
 
+    /// One sphere draw record: the tile's place in the world uv in the first
+    /// row, the dash scale in the last float (`writeDraw`). The rest of the
+    /// plane's 80 bytes is not read on the sphere.
+    fn record_sphere(&mut self, tile: T, dash: f32) -> u32 {
+        let mut values = [0.0f32; 20];
+        values[..4].copy_from_slice(&globe::surface_tile(tile.z, tile.x, tile.y));
+        values[19] = dash;
+        let instance = (self.records.len() as u64 / pipelines::TILE_DRAW_BYTES) as u32;
+        for value in values {
+            self.records.extend_from_slice(&value.to_le_bytes());
+        }
+        instance
+    }
+
+    /// The frame's draws on the globe (`GlobeVectorSurfaceDrawer.draw` and
+    /// the prepass's `encodeSphere`): every placement's grid marked, then
+    /// every unique source's ground, finest first, class by class.
+    fn record_sphere_draws(&mut self, context: &FrameContext, placements: &[Placement]) {
+        self.records.clear();
+        self.placement_draws.clear();
+        self.draws.clear();
+        self.roads_start = 0;
+        self.sphere_marks.clear();
+        self.sphere_draws.clear();
+        let zoom = context.planning_zoom as f32;
+
+        // Coarse grids first, so a finer mark lies over a coarser one.
+        let mut ordered: Vec<&Placement> = placements.iter().collect();
+        ordered.sort_by_key(|placement| placement.place_in.tile.z);
+        for placement in ordered {
+            let tile = placement.place_in.tile;
+            let instance = self.record_sphere(tile, 0.0);
+            self.sphere_marks.push((instance, stencil::reference(placement.source.z), grid_cells(tile.z)));
+        }
+
+        // The unique sources, finest first; a source draws its lines where some placement of it does.
+        let mut sources: Vec<(T, bool)> = Vec::new();
+        for placement in placements {
+            match sources.iter_mut().find(|(tile, _)| *tile == placement.source) {
+                Some(source) => source.1 |= placement.rules.lines,
+                None => sources.push((placement.source, placement.rules.lines)),
+            }
+        }
+        sources.sort_by_key(|(tile, _)| std::cmp::Reverse(tile.z));
+        // One record a source serves every class: its place and dash scale do not change between them.
+        let render_map_size = context.view.presentation.flat.render_map_size;
+        let mut records = HashMap::new();
+        for &(tile, _) in &sources {
+            let source_tile_world_size = render_map_size / 2f64.powi(tile.z);
+            let dash = globe::coarse_tile_dash_scale(tile.z) * context.pixels_per_point * line_dash_units_per_pixel(source_tile_world_size, context.draw_height as f64);
+            records.insert(key(tile), self.record_sphere(tile, dash as f32));
+        }
+
+        let is_lines = |run: &GroundStyleRun| run.flags & RUN_LINES_CLASS != 0;
+        let is_opaque_fill = move |run: &GroundStyleRun| !is_lines(run) && run.flags & RUN_ALPHA_OPAQUE != 0 && style_fade_progress(run.zoom_fade, zoom) >= 1.0;
+        let is_translucent_fill = move |run: &GroundStyleRun| !is_lines(run) && !is_opaque_fill(run);
+        let is_visible_ribbon = move |run: &GroundStyleRun| is_lines(run) && style_fade_progress(run.zoom_fade, zoom) > 0.0;
+        fn ground(resident: &HashMap<TileKey, Resident>, tile: T) -> Option<&GpuGeometryLayer> {
+            resident.get(&key(tile)).and_then(|resident| resident.gpu.as_ref()).map(|gpu| &gpu.ground).filter(|layer| layer.styles.is_some())
+        }
+
+        let mut draws: Vec<SphereDraw> = Vec::new();
+        let mut push = |class: SphereTileClass, tile: T, layer: &GpuGeometryLayer, spans: Vec<(u32, u32)>| {
+            let (first_index, base_vertex) = (layer.first_index(), layer.base_vertex());
+            for (start, count) in spans {
+                draws.push(SphereDraw { class, tile: key(tile), first_index: first_index + start, count, base_vertex, instance: records[&key(tile)], stencil: stencil::reference(tile.z) });
+            }
+        };
+        for (class, filter) in [(SphereTileClass::OpaqueFills, &is_opaque_fill as &dyn Fn(&GroundStyleRun) -> bool), (SphereTileClass::Fills, &is_translucent_fill)] {
+            for &(tile, _) in &sources {
+                if let Some(layer) = ground(&self.resident, tile) {
+                    push(class, tile, layer, visible_run_spans(layer, zoom, filter));
+                }
+            }
+        }
+        // The second ribbon draw is paid only where a veiled stroke is on screen.
+        let lined: Vec<T> = sources.iter().filter(|(_, lines)| *lines).map(|(tile, _)| *tile).collect();
+        let veiled = lined.iter().filter_map(|&tile| ground(&self.resident, tile)).any(|layer| layer.runs.iter().any(|run| run.flags & RUN_SPHERE_VEILED != 0 && is_visible_ribbon(run)));
+        if veiled {
+            for &tile in &lined {
+                if let Some(layer) = ground(&self.resident, tile) {
+                    push(SphereTileClass::RibbonCores, tile, layer, highest_rank_first_spans(layer, is_visible_ribbon));
+                }
+            }
+        }
+        let ribbons = if veiled { SphereTileClass::RibbonFeathers } else { SphereTileClass::Ribbons };
+        for &tile in &lined {
+            if let Some(layer) = ground(&self.resident, tile) {
+                push(ribbons, tile, layer, visible_run_spans(layer, zoom, is_lines));
+            }
+        }
+        self.sphere_draws = draws;
+    }
+
+    /// The grid of `cells` cells a side, made the first time it is asked for.
+    fn ensure_grid(&mut self, cells: u32) {
+        use wgpu::util::DeviceExt as _;
+        if self.grids.contains_key(&cells) {
+            return;
+        }
+        let (vertices, indices) = grid_geometry(cells);
+        let vertex_bytes: Vec<u8> = vertices.iter().flat_map(|value| value.to_le_bytes()).collect();
+        let (index_bytes, index_format): (Vec<u8>, _) = if cells <= 255 {
+            (indices.iter().flat_map(|&index| (index as u16).to_le_bytes()).collect(), wgpu::IndexFormat::Uint16)
+        } else {
+            (indices.iter().flat_map(|index| index.to_le_bytes()).collect(), wgpu::IndexFormat::Uint32)
+        };
+        // An odd count of 16-bit indices is padded to the 4 bytes a buffer needs.
+        let mut index_bytes = index_bytes;
+        index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe grid vertices"), contents: &vertex_bytes, usage: wgpu::BufferUsages::VERTEX });
+        let indices_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe grid indices"), contents: &index_bytes, usage: wgpu::BufferUsages::INDEX });
+        self.grids.insert(cells, GridMesh { vertices, indices: indices_buffer, index_count: indices.len() as u32, index_format });
+    }
+
+    fn encode_sphere_marks(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.sphere_marks.is_empty() {
+            return;
+        }
+        pass.set_pipeline(self.pipelines.sphere_placement(self.morph));
+        pass.set_bind_group(0, &self.frame_group, &[]);
+        pass.set_bind_group(1, &self.draws_group, &[]);
+        let mut bound = None;
+        for &(instance, reference, cells) in &self.sphere_marks {
+            let Some(grid) = self.grids.get(&cells) else { continue };
+            if bound != Some(cells) {
+                bound = Some(cells);
+                pass.set_vertex_buffer(0, grid.vertices.slice(..));
+                pass.set_index_buffer(grid.indices.slice(..), grid.index_format);
+            }
+            pass.set_stencil_reference(reference);
+            pass.draw_indexed(0..grid.index_count, 0, instance..instance + 1);
+        }
+    }
+
+    fn encode_sphere_draws(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.sphere_draws.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, &self.frame_group, &[]);
+        pass.set_bind_group(1, &self.draws_group, &[]);
+        let (mut class, mut source, mut reference) = (None, None, None);
+        for draw in &self.sphere_draws {
+            let Some(gpu) = self.resident.get(&draw.tile).and_then(|resident| resident.gpu.as_ref()) else { continue };
+            let Some(styles) = &gpu.ground.styles else { continue };
+            if class != Some(draw.class) {
+                class = Some(draw.class);
+                pass.set_pipeline(self.pipelines.sphere(draw.class, self.morph));
+            }
+            if source != Some(draw.tile) {
+                source = Some(draw.tile);
+                pass.set_bind_group(2, styles, &[]);
+                pass.set_vertex_buffer(0, gpu.buffer.slice(..));
+                pass.set_index_buffer(gpu.buffer.slice(..), gpu.ground.index_format);
+            }
+            // The tile-priority reference, the source's zoom: every class tests equal to the planner's marks.
+            if reference != Some(draw.stencil) {
+                reference = Some(draw.stencil);
+                pass.set_stencil_reference(draw.stencil);
+            }
+            pass.draw_indexed(draw.first_index..draw.first_index + draw.count, draw.base_vertex, draw.instance..draw.instance + 1);
+        }
+    }
+
     fn encode_draws(&self, pass: &mut wgpu::RenderPass<'_>, draws: &[Draw]) {
         if draws.is_empty() {
             return;
@@ -639,7 +896,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
     }
 
     fn layers(&self) -> &'static [RenderLayer] {
-        &[RenderLayer::PlacementStencil, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads]
+        &[RenderLayer::PlacementStencil, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads, RenderLayer::GlobeVectorSurface]
     }
 
     fn update(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
@@ -665,9 +922,22 @@ impl RenderSubsystem for FlatTilesSubsystem {
             }
         }
         self.evict();
-        self.record_draws(context, &placements);
+        let presentation = &view.presentation;
+        self.sphere = presentation.surface_mode == SurfaceMode::Spherical;
+        self.morph = self.sphere && !globe::is_pure_sphere(presentation.surface_mode, presentation.globe.transition);
+        if self.sphere {
+            self.record_sphere_draws(context, &placements);
+            let cells: Vec<u32> = self.sphere_marks.iter().map(|mark| mark.2).collect();
+            for cells in cells {
+                self.ensure_grid(cells);
+            }
+        } else {
+            self.sphere_marks.clear();
+            self.sphere_draws.clear();
+            self.record_draws(context, &placements);
+        }
         self.stats.placements = placements.len();
-        self.stats.draws = self.draws.len() + self.placement_draws.len();
+        self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len();
         self.stats.loading = self.loader.is_busy();
         self.previous = placements;
 
@@ -677,6 +947,15 @@ impl RenderSubsystem for FlatTilesSubsystem {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.camera_buffer, 0, &camera);
+        // The globe: its matrices under the camera the GPU draws with, the
+        // sun at the camera's own zoom faded by the semantic transition, and
+        // the hand-over of its look to the plane's at the geometry's.
+        let gpu_camera = matrix::multiply(&map_camera::RenderCamera::gpu_clip_depth_adjustment(), &view.camera.projection_view);
+        let globe_uniform = presentation.globe;
+        let light_settings = GlobeLightSettings::default();
+        let light = GlobeLight::resolve(&light_settings, globe::sun_world_direction(&light_settings, &globe_uniform), presentation.surface_mode, presentation.transition, presentation.camera_state.zoom);
+        let constants = GlobeFrameConstants::new(&globe_uniform, &gpu_camera);
+        queue.write_buffer(&self.globe_buffer, 0, &globe::globe_frame_bytes(&globe_uniform, &constants, &light, context.globe_handover));
         let fade = overview_fade(context.pixels_per_point, context.planning_zoom, context.draw_width as f64, context.draw_height as f64, &view.camera.projection_view);
         queue.write_buffer(&self.overview_fade_buffer, 0, &fade.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>());
         if self.records.len() as u64 > self.draws_buffer.size() {
@@ -690,6 +969,8 @@ impl RenderSubsystem for FlatTilesSubsystem {
 
     fn encode(&self, layer: RenderLayer, pass: &mut wgpu::RenderPass<'_>, _context: &FrameContext) {
         match layer {
+            RenderLayer::PlacementStencil if self.sphere => self.encode_sphere_marks(pass),
+            RenderLayer::GlobeVectorSurface => self.encode_sphere_draws(pass),
             RenderLayer::PlacementStencil => {
                 if self.placement_draws.is_empty() {
                     return;
