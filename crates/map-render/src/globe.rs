@@ -213,6 +213,40 @@ pub fn coarse_tile_dash_scale(source_tile_zoom: i32) -> f64 {
     }
 }
 
+/// How far a cap overlaps the last tile row, radians, so no seam opens between them.
+pub const CAP_BOUNDARY_OVERLAP_RADIANS: f64 = 0.005;
+
+/// A polar cap's grid (`GlobeCapGeometry.createCapGrid`): `stacks` rows
+/// from the cap's boundary to the pole and `slices` columns around it,
+/// (latitude, longitude) in radians per vertex. Both caps read
+/// counter-clockwise from outside the sphere, so they cull back faces as
+/// the tiles do and the far half of the fan is never drawn.
+pub fn cap_grid(stacks: u32, slices: u32, north: bool, max_latitude: f64) -> (Vec<f32>, Vec<u32>) {
+    let north_start = (max_latitude - CAP_BOUNDARY_OVERLAP_RADIANS).max(0.0);
+    let south_end = (-max_latitude + CAP_BOUNDARY_OVERLAP_RADIANS).min(0.0);
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let (start, end) = if north { (north_start, half_pi) } else { (-half_pi, south_end) };
+    let mut lat_lon = Vec::with_capacity(((stacks + 1) * (slices + 1) * 2) as usize);
+    for stack in 0..=stacks {
+        let latitude = start + (end - start) * (stack as f64 / stacks as f64);
+        for slice in 0..=slices {
+            lat_lon.push(latitude as f32);
+            lat_lon.push((slice as f64 / slices as f64 * std::f64::consts::TAU) as f32);
+        }
+    }
+    let mut indices = Vec::with_capacity((stacks * slices * 6) as usize);
+    for stack in 0..stacks {
+        for slice in 0..slices {
+            let top_left = stack * (slices + 1) + slice;
+            let top_right = top_left + 1;
+            let bottom_left = (stack + 1) * (slices + 1) + slice;
+            let bottom_right = bottom_left + 1;
+            indices.extend_from_slice(&[top_left, top_right, bottom_left, bottom_left, top_right, bottom_right]);
+        }
+    }
+    (lat_lon, indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +346,22 @@ mod tests {
         assert_eq!(coarse_tile_dash_scale(0), 0.7);
         assert_eq!(coarse_tile_dash_scale(2), 0.9);
         assert_eq!(coarse_tile_dash_scale(3), 1.0);
+    }
+
+    #[test]
+    fn a_cap_runs_from_past_the_last_tile_row_to_its_pole() {
+        let max = max_mercator_latitude();
+        let (north, indices) = cap_grid(12, 48, true, max);
+        assert_eq!(north.len(), 13 * 49 * 2);
+        assert_eq!(indices.len(), 12 * 48 * 6);
+        assert!(indices.iter().all(|&index| (index as usize) < 13 * 49));
+        assert!((north[0] as f64 - (max - CAP_BOUNDARY_OVERLAP_RADIANS)).abs() < 1e-6, "it overlaps the last tile row");
+        assert!((north[north.len() - 2] as f64 - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "it ends at the pole");
+        let (south, _) = cap_grid(12, 48, false, max);
+        assert!((south[0] as f64 + std::f64::consts::FRAC_PI_2).abs() < 1e-6, "the south cap starts at its pole");
+        assert!((south[south.len() - 2] as f64 - (-max + CAP_BOUNDARY_OVERLAP_RADIANS)).abs() < 1e-6);
+        // The longitudes go once round: the last column meets the first.
+        assert!((north[2 * 48 + 1] as f64 - std::f64::consts::TAU).abs() < 1e-6);
     }
 
     /// The uniform's offsets are the shader's, read from globe.wgsl itself.

@@ -31,6 +31,10 @@
 //! tile-priority stencil keeping it to the slots the planner gave it. Below
 //! zoom 8 a tile's whole drawable content lives in its ground layer.
 //!
+//! The polar caps, the sphere past the Mercator edge, draw after the
+//! ground in the style's colours (`GlobeCapSubsystem`), and fade out over
+//! the first third of the unroll.
+//!
 //! Not yet here: raster stand-ins for the far rings (their targets draw
 //! their geometry), the relief, the shadows and the fog (their uniforms are
 //! bound at strength zero), and the sphere.
@@ -134,6 +138,20 @@ struct SphereDraw {
     stencil: u32,
 }
 
+/// The two caps' colours, north and south (`GlobeCapPalette`): the style's
+/// base colours, each made opaque, as the planet past the last tile row.
+fn cap_colors(style: TileStyle) -> [[f32; 4]; 2] {
+    use map_style::style::AnyMapStyle;
+    use map_style::style::default::ProtomapsBasemapMapStyle;
+    let map_style = match style {
+        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
+        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
+    };
+    let base = AnyMapStyle::new(&map_style).vector_tile_style().base_colors();
+    let opaque = |color: [f32; 4]| [color[0], color[1], color[2], 1.0];
+    [opaque(base.north_cap), opaque(base.south_cap)]
+}
+
 /// A tile's grid on the GPU (`RasterTileGridMesh`).
 struct GridMesh {
     vertices: wgpu::Buffer,
@@ -228,6 +246,11 @@ pub struct FlatTilesSubsystem {
     /// This frame is on the globe, and through the unroll.
     sphere: bool,
     morph: bool,
+    /// The polar caps, north and south, and their colours.
+    caps: [GridMesh; 2],
+    cap_colors: [[f32; 4]; 2],
+    /// This frame's caps' draw records, on the globe.
+    cap_records: Option<[u32; 2]>,
     /// The sphere's placement marks: draw record, stencil reference, grid cells.
     sphere_marks: Vec<(u32, u32, u32)>,
     sphere_draws: Vec<SphereDraw>,
@@ -403,6 +426,19 @@ impl FlatTilesSubsystem {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&linear) },
             ],
         });
+        let max_latitude = map_geo::projection::max_mercator_latitude();
+        let caps = [true, false].map(|north| {
+            use wgpu::util::DeviceExt as _;
+            let (lat_lon, indices) = globe::cap_grid(12, 48, north, max_latitude);
+            let vertex_bytes: Vec<u8> = lat_lon.iter().flat_map(|value| value.to_le_bytes()).collect();
+            let index_bytes: Vec<u8> = indices.iter().flat_map(|&index| (index as u16).to_le_bytes()).collect();
+            GridMesh {
+                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe cap vertices"), contents: &vertex_bytes, usage: wgpu::BufferUsages::VERTEX }),
+                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("globe cap indices"), contents: &index_bytes, usage: wgpu::BufferUsages::INDEX }),
+                index_count: indices.len() as u32,
+                index_format: wgpu::IndexFormat::Uint16,
+            }
+        });
         let draws_buffer = draws_buffer(device, 1024);
         let draws_group = draws_group(device, &pipelines.draw_layout, &draws_buffer);
         FlatTilesSubsystem {
@@ -417,6 +453,9 @@ impl FlatTilesSubsystem {
             overview_fade_buffer,
             globe_buffer,
             grids: HashMap::new(),
+            caps,
+            cap_colors: cap_colors(TileStyle::Day),
+            cap_records: None,
             sphere: false,
             morph: false,
             sphere_marks: Vec::new(),
@@ -445,6 +484,7 @@ impl FlatTilesSubsystem {
         if self.loader.set_style(style) == revision {
             return;
         }
+        self.cap_colors = cap_colors(style);
         for resident in self.resident.values_mut() {
             // A tile the archive does not have is missing in every style.
             if resident.gpu.is_some() {
@@ -815,6 +855,18 @@ impl FlatTilesSubsystem {
         }
     }
 
+    fn encode_caps(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(records) = self.cap_records else { return };
+        pass.set_pipeline(&self.pipelines.globe_cap);
+        pass.set_bind_group(0, &self.frame_group, &[]);
+        pass.set_bind_group(1, &self.draws_group, &[]);
+        for (cap, instance) in self.caps.iter().zip(records) {
+            pass.set_vertex_buffer(0, cap.vertices.slice(..));
+            pass.set_index_buffer(cap.indices.slice(..), cap.index_format);
+            pass.draw_indexed(0..cap.index_count, 0, instance..instance + 1);
+        }
+    }
+
     fn encode_sphere_draws(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.sphere_draws.is_empty() {
             return;
@@ -896,7 +948,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
     }
 
     fn layers(&self) -> &'static [RenderLayer] {
-        &[RenderLayer::PlacementStencil, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads, RenderLayer::GlobeVectorSurface]
+        &[RenderLayer::PlacementStencil, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads, RenderLayer::GlobeVectorSurface, RenderLayer::GlobeCap]
     }
 
     fn update(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
@@ -925,8 +977,20 @@ impl RenderSubsystem for FlatTilesSubsystem {
         let presentation = &view.presentation;
         self.sphere = presentation.surface_mode == SurfaceMode::Spherical;
         self.morph = self.sphere && !globe::is_pure_sphere(presentation.surface_mode, presentation.globe.transition);
+        self.cap_records = None;
         if self.sphere {
             self.record_sphere_draws(context, &placements);
+            // The caps' records: each its colour in the first row.
+            let cap_colors = self.cap_colors;
+            self.cap_records = Some(cap_colors.map(|color| {
+                let instance = (self.records.len() as u64 / pipelines::TILE_DRAW_BYTES) as u32;
+                let mut values = [0.0f32; 20];
+                values[..4].copy_from_slice(&color);
+                for value in values {
+                    self.records.extend_from_slice(&value.to_le_bytes());
+                }
+                instance
+            }));
             let cells: Vec<u32> = self.sphere_marks.iter().map(|mark| mark.2).collect();
             for cells in cells {
                 self.ensure_grid(cells);
@@ -971,6 +1035,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
         match layer {
             RenderLayer::PlacementStencil if self.sphere => self.encode_sphere_marks(pass),
             RenderLayer::GlobeVectorSurface => self.encode_sphere_draws(pass),
+            RenderLayer::GlobeCap => self.encode_caps(pass),
             RenderLayer::PlacementStencil => {
                 if self.placement_draws.is_empty() {
                     return;

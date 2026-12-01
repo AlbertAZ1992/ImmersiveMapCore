@@ -338,3 +338,20 @@ fn the_unroll_draws_through_the_morph_and_lands_on_the_plane() {
     engine.set_camera_position(55.75, 37.62, 7.5, 0.0, 0.0).expect("past it");
     assert!(!validated_frame(&mut engine).spherical, "zoom 7.5 is the plane");
 }
+
+#[test]
+fn the_polar_cap_closes_the_globe_past_the_last_tile_row() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the polar cap test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let Some(mut engine) = engine() else { return };
+    // Over the Mercator edge's last latitude the pole lies a few degrees north of the middle of the view.
+    engine.set_camera_position(85.0, 37.62, 1.0, 0.0, 0.0).expect("the north");
+    let stats = frame_with_tiles(&mut engine);
+    assert!(stats.spherical, "{stats:?}");
+    let pixels = engine.read_pixels().expect("an offscreen frame");
+    keep_frame(&pixels, 1080, 1920, "globe-north-cap");
+    // Past the tiles' last row the planet goes on: no background shows through at the pole.
+    assert!(background_share(&pixels, (440, 760, 640, 960)) < 0.01, "the pole is covered");
+}

@@ -179,6 +179,8 @@ pub struct FlatTilePipelines {
     sphere_classes: Vec<((SphereTileClass, bool), wgpu::RenderPipeline)>,
     /// The placement marks on the sphere: resting (0) and through the unroll (1).
     sphere_placement: [wgpu::RenderPipeline; 2],
+    /// The polar caps (globe-cap.wgsl).
+    pub globe_cap: wgpu::RenderPipeline,
 }
 
 /// A grid vertex (`RasterTileGrid`): x, y in tile units.
@@ -371,7 +373,35 @@ impl FlatTilePipelines {
                 cache: None,
             })
         });
-        FlatTilePipelines { frame_layout, draw_layout, styles_layout, relief_layout, classes, placement, sphere_classes, sphere_placement }
+
+        // The polar caps: fans of the sphere past the Mercator edge, culled
+        // as the tiles are, under the scene depth tested less-equal and
+        // never written, the stencil left alone (`globeCapDepthState`).
+        let cap_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("globe cap"), source: wgpu::ShaderSource::Wgsl(globe_shader("globe/shaders/globe-cap.wgsl", clip_distances).into()) });
+        let keep = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Keep };
+        let globe_cap = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("globe cap"),
+            layout: Some(&placement_layout),
+            vertex: wgpu::VertexState { module: &cap_module, entry_point: Some("globeCapVertex"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &GRID_VERTEX_ATTRIBUTES })] },
+            primitive: culled,
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: formats.world_depth_stencil,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState { front: keep, back: keep, read_mask: 0, write_mask: 0 },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cap_module,
+                entry_point: Some("globeCapFragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: formats.color, blend: Some(TILE_BLEND), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        FlatTilePipelines { frame_layout, draw_layout, styles_layout, relief_layout, classes, placement, sphere_classes, sphere_placement, globe_cap }
     }
 
     /// A globe class, through the unroll when `morph`.
