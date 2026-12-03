@@ -220,6 +220,8 @@ pub struct TileStats {
     /// Resident tiles of a style the map has left, drawn until their replacements land.
     pub stale: usize,
     pub placements: usize,
+    /// The targets of the far rings, which the web draws as textures (`raster_size`); dropped ones included.
+    pub far_targets: usize,
     pub draws: usize,
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
     pub landed: usize,
@@ -253,6 +255,8 @@ pub struct FlatTilesSubsystem {
     cap_colors: [[f32; 4]; 2],
     /// Whether the plane's horizon backdrop is laid (off for the debug view of uncovered ground).
     lays_backdrop: bool,
+    /// Whether the far rings' targets are drawn (off: the debug measure of what they cost).
+    draws_far_rings: bool,
     /// This frame's caps' draw records, on the globe.
     cap_records: Option<[u32; 2]>,
     /// The sphere's placement marks: draw record, stencil reference, grid cells.
@@ -461,6 +465,7 @@ impl FlatTilesSubsystem {
             caps,
             cap_colors: cap_colors(TileStyle::Day),
             lays_backdrop: true,
+            draws_far_rings: true,
             cap_records: None,
             sphere: false,
             morph: false,
@@ -480,6 +485,13 @@ impl FlatTilesSubsystem {
 
     pub fn stats(&self) -> TileStats {
         self.stats
+    }
+
+    /// Draws the far rings' targets, or leaves them out: a debug switch to
+    /// measure what drawing their geometry costs, the most the raster rings
+    /// could save.
+    pub fn set_draws_far_rings(&mut self, draws: bool) {
+        self.draws_far_rings = draws;
     }
 
     /// Lays the plane's horizon backdrop, or leaves the ground beyond the rings to the clear.
@@ -990,10 +1002,12 @@ impl RenderSubsystem for FlatTilesSubsystem {
         self.use_clock += 1;
         self.take_landed();
         let view = context.view;
+        let far_targets = view.content.targets.iter().filter(|target| target.raster_size.is_some()).count();
         let targets: Vec<(Slot, Rules)> = view
             .content
             .targets
             .iter()
+            .filter(|target| self.draws_far_rings || target.raster_size.is_none())
             .map(|target| {
                 let tile = T { z: target.tile.z, x: target.tile.x, y: target.tile.y };
                 // The far rings' raster ground is not ported: their targets draw their geometry.
@@ -1042,6 +1056,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
             self.record_draws(context, &placements);
         }
         self.stats.placements = placements.len();
+        self.stats.far_targets = far_targets;
         self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len();
         self.stats.loading = self.loader.is_busy();
         self.previous = placements;

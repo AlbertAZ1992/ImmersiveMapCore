@@ -433,6 +433,12 @@ impl MapEngine {
         self.flat_tiles.set_lays_backdrop(color.is_none());
     }
 
+    /// Draws the far rings' tiles, or leaves them out: the debug measure of
+    /// what their geometry costs, which the web draws as textures.
+    pub fn set_far_rings_drawn(&mut self, drawn: bool) {
+        self.flat_tiles.set_draws_far_rings(drawn);
+    }
+
     /// Whether tiles are on their way: the host draws again until they land.
     pub fn is_loading(&self) -> bool {
         self.flat_tiles.is_loading()
