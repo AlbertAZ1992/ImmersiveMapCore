@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Measures frames at cameras, offscreen, once their tiles have landed:
-//! the time of a frame with its read back, the time `render` takes on the
-//! CPU, the tiles and draws, and the process's memory; then the same with
+//! the time of a frame with its read back, of a frame on a GPU kept busy
+//! (the device's clock drops when it waits on each frame, and a frame
+//! waited on alone reads up to twice as slow as in the running app), the
+//! time `render` takes on the CPU, the tiles and draws, and the process's memory; then the same with
 //! the far rings left out (`MapEngine::set_far_rings_drawn`), the most the
 //! raster rings could save. For the raster rings' decision (step 3g).
 //!
@@ -41,8 +43,9 @@ fn settle(engine: &mut MapEngine) -> map_render::FrameStats {
     }
 }
 
-/// The medians, ms: a frame with its read back; a frame waited for on the
-/// GPU, no read back (what a frame costs the device); `render` alone on the CPU.
+/// The medians, ms: a frame with its read back; a frame on a busy GPU, no
+/// read back (what a frame costs the device during a gesture); `render`
+/// alone on the CPU.
 fn time(engine: &mut MapEngine) -> (f64, f64, f64) {
     let mut whole = Vec::with_capacity(FRAMES);
     let mut gpu = Vec::with_capacity(FRAMES);
@@ -53,12 +56,23 @@ fn time(engine: &mut MapEngine) -> (f64, f64, f64) {
         let _ = engine.read_pixels();
         whole.push(started.elapsed().as_secs_f64() * 1000.0);
     }
-    for _ in 0..FRAMES {
-        let started = Instant::now();
+    // The GPU's clock follows its load: a second of frames back to back
+    // first, then the frames submitted in a row and waited for once, the
+    // way a gesture keeps it busy; the frame is the average.
+    let warm = Instant::now();
+    while warm.elapsed() < Duration::from_secs(1) {
         engine.render().expect("a frame");
-        encode.push(started.elapsed().as_secs_f64() * 1000.0);
         engine.device().poll(wgpu::PollType::wait_indefinitely()).expect("the frame done");
-        gpu.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    for _ in 0..3 {
+        let started = Instant::now();
+        for _ in 0..FRAMES {
+            let encoding = Instant::now();
+            engine.render().expect("a frame");
+            encode.push(encoding.elapsed().as_secs_f64() * 1000.0);
+        }
+        engine.device().poll(wgpu::PollType::wait_indefinitely()).expect("the frames done");
+        gpu.push(started.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64);
     }
     let median = |values: &mut Vec<f64>| {
         values.sort_by(f64::total_cmp);
