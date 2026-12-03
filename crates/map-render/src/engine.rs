@@ -33,6 +33,7 @@
 use map_camera::controller::{CameraPositionError, CameraStateController};
 use map_camera::flight::{CameraFlightAnimator, FlightAltitude, FlightRoute};
 use map_camera::follow::{ZoomAnchorInput, zoom_anchor_center};
+use map_camera::pan_inertia::{PanInertia, PanInertiaConfiguration};
 use map_camera::{CameraSettings, CameraState, PresentationSettings, RenderCamera};
 use map_frame::view::{FrameView, ViewInput, ViewSettings};
 use map_geo::matrix;
@@ -259,6 +260,8 @@ pub struct MapEngine {
     pixels_per_point: f64,
     /// The camera's animation, the double tap's flight.
     flight: CameraFlightAnimator,
+    /// The globe's turn on after a fling (`end_pan_with_velocity`).
+    pan_inertia: PanInertia,
     /// The credits of the map's data (`TileSettings::resolved_attribution`).
     attribution: Attribution,
 }
@@ -357,7 +360,7 @@ impl MapEngine {
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), attribution: tiles.resolved_attribution() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default())), attribution: tiles.resolved_attribution() }
     }
 
     /// The credits of the map's data, each with the zooms it is shown at.
@@ -456,19 +459,45 @@ impl MapEngine {
 
     /// The camera at a latitude and longitude in degrees, the bearing and the pitch in radians.
     pub fn set_camera_position(&mut self, latitude: f64, longitude: f64, zoom: f64, bearing: f64, pitch: f64) -> Result<(), EngineError> {
-        self.flight.cancel();
+        self.cancel_animations();
         self.camera.set_camera_position(latitude, longitude, zoom, bearing, pitch).map_err(EngineError::Camera)
     }
 
-    /// A drag by a distance in points.
+    /// A drag by a distance in points. It takes the camera from the pan inertia.
     pub fn pan(&mut self, delta_x: f64, delta_y: f64) {
+        self.pan_inertia.cancel();
+        self.pan_camera(delta_x, delta_y);
+    }
+
+    fn pan_camera(&mut self, delta_x: f64, delta_y: f64) {
         let scale = CameraSettings::default().gesture_pan_translation_scale;
         self.camera.pan(delta_x * scale, delta_y * scale, self.transition(), None);
     }
 
-    /// The drag ended.
+    /// The drag ended with no fling: a cancelled touch, or a second finger.
     pub fn end_pan(&mut self) {
         self.camera.end_pan();
+        self.pan_inertia.cancel();
+    }
+
+    /// The drag ended with the finger moving at a velocity, points per
+    /// second, at `now`, seconds on the clock `advance_animations` is given.
+    /// On the globe a fast enough release keeps it turning, slowing to a
+    /// stop (the camera settings' `globe_pan_inertia_*`); the flat map stops
+    /// where the finger left it, as on the web. True when the inertia
+    /// started: the host draws frames while `advance_animations` says so.
+    pub fn end_pan_with_velocity(&mut self, velocity_x: f64, velocity_y: f64, now: f64) -> bool {
+        self.camera.end_pan();
+        if !self.is_spherical() {
+            self.pan_inertia.cancel();
+            return false;
+        }
+        self.pan_inertia.start([velocity_x, velocity_y], now)
+    }
+
+    /// Whether the surface drawn is the sphere, the unroll included.
+    fn is_spherical(&self) -> bool {
+        map_camera::Presentation::resolve(&self.camera.camera_state(), &self.settings.presentation, None).surface_mode == map_camera::SurfaceMode::Spherical
     }
 
     /// A pinch by `scale` about a point of the view, in points from its top
@@ -477,6 +506,7 @@ impl MapEngine {
         if !scale.is_finite() || scale <= 0.0 {
             return;
         }
+        self.pan_inertia.cancel();
         let before = self.camera.camera_state();
         let transition = self.transition();
         self.camera.zoom_by_delta(scale.log2(), None);
@@ -498,6 +528,7 @@ impl MapEngine {
 
     /// A turn of the map by an angle, radians.
     pub fn rotate(&mut self, delta: f64) {
+        self.pan_inertia.cancel();
         self.camera.rotate_yaw(delta);
     }
 
@@ -520,25 +551,39 @@ impl MapEngine {
         self.flight.start(start, target, DOUBLE_TAP_FLIGHT_DURATION, FlightRoute::MercatorShortestPath, FlightAltitude::Direct, now)
     }
 
-    /// Moves the camera's animation to `now`, in seconds on the clock its
-    /// start was given. True while it goes on: the host draws another frame.
+    /// Moves the camera's animations, the pan inertia and the double tap's
+    /// flight, to `now`, in seconds on the clock their start was given. True
+    /// while one goes on: the host draws another frame.
     pub fn advance_animations(&mut self, now: f64) -> bool {
-        match self.flight.advance(now) {
-            Some(step) => {
-                self.camera.set_camera_state(step.camera_state);
-                !step.did_finish
+        let mut goes_on = false;
+        if self.pan_inertia.is_active() {
+            // The plane has no inertia: an unroll into it stops the turn.
+            if self.is_spherical() {
+                let step = self.pan_inertia.advance(now);
+                if step.translation != [0.0, 0.0] {
+                    self.pan_camera(step.translation[0], step.translation[1]);
+                }
+                goes_on |= step.is_active;
+            } else {
+                self.pan_inertia.cancel();
             }
-            None => false,
         }
+        if let Some(step) = self.flight.advance(now) {
+            self.camera.set_camera_state(step.camera_state);
+            goes_on |= !step.did_finish;
+        }
+        goes_on
     }
 
-    /// Stops the camera's animation where it is: a gesture takes the camera.
+    /// Stops the camera's animations where they are: a gesture takes the camera.
     pub fn cancel_animations(&mut self) {
         self.flight.cancel();
+        self.pan_inertia.cancel();
     }
 
     /// A tilt of the camera by an angle, radians, within the settings' range.
     pub fn tilt(&mut self, delta: f64) {
+        self.pan_inertia.cancel();
         let pitch = self.camera.camera_state().pitch;
         self.camera.set_pitch(pitch + delta);
     }

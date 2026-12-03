@@ -84,6 +84,16 @@ pub struct CameraSettings {
     pub pinch_zoom_factor: f64,
     pub pinch_zoom_velocity_factor: f64,
     pub pinch_zoom_velocity_limit: f64,
+    /// The globe keeps turning after a fling (`pan_inertia::PanInertia`); the flat map has none.
+    pub globe_pan_inertia_enabled: bool,
+    /// Seconds for the fling's speed to halve.
+    pub globe_pan_inertia_half_life: f64,
+    /// A release slower than this, points per second, starts no inertia.
+    pub globe_pan_inertia_activation_velocity: f64,
+    /// The inertia stops under this speed, points per second.
+    pub globe_pan_inertia_stop_velocity: f64,
+    /// A faster release is held to this speed, points per second, its direction kept.
+    pub globe_pan_inertia_max_initial_velocity: f64,
 }
 
 impl Default for CameraSettings {
@@ -106,6 +116,11 @@ impl Default for CameraSettings {
             pinch_zoom_factor: 0.4,
             pinch_zoom_velocity_factor: 0.2,
             pinch_zoom_velocity_limit: 8.0,
+            globe_pan_inertia_enabled: true,
+            globe_pan_inertia_half_life: 0.28,
+            globe_pan_inertia_activation_velocity: 450.0,
+            globe_pan_inertia_stop_velocity: 60.0,
+            globe_pan_inertia_max_initial_velocity: 7000.0,
         }
     }
 }

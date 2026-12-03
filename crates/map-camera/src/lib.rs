@@ -19,6 +19,7 @@ pub mod bounds;
 pub mod controller;
 pub mod flight;
 pub mod follow;
+pub mod pan_inertia;
 pub mod presentation;
 pub mod render_camera;
 pub mod settings;

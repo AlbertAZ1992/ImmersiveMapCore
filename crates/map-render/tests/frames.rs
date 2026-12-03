@@ -144,6 +144,36 @@ fn a_double_tap_flies_one_level_in_toward_the_point() {
 }
 
 #[test]
+fn a_fling_keeps_the_globe_turning_and_never_the_plane() {
+    let Some(mut engine) = engine() else { return };
+    engine.set_camera_position(30.0, 0.0, 2.0, 0.0, 0.0).expect("the globe");
+    // A release at 2,000 points per second carries the globe on, slowing.
+    let longitude = |engine: &MapEngine| engine.camera_state().center_world_mercator[0];
+    assert!(engine.end_pan_with_velocity(-2000.0, 0.0, 10.0));
+    let start = longitude(&engine);
+    let mut steps = Vec::new();
+    let mut now = 10.0;
+    while engine.advance_animations(now + 0.016) {
+        now += 0.016;
+        steps.push(longitude(&engine));
+        assert!(now < 13.0, "the inertia ends");
+    }
+    assert!(steps.len() > 20, "it carries on for a while: {} frames", steps.len());
+    let moves: Vec<f64> = std::iter::once(start).chain(steps.iter().copied()).collect::<Vec<_>>().windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(moves.iter().all(|step| *step > 0.0), "a finger moving left turns the globe east, frame after frame");
+    assert!(moves.last().expect("moves") < &(moves[1] / 4.0), "it slows to a stop");
+    // A release at 300 does not start, and a pan stops a running one.
+    assert!(!engine.end_pan_with_velocity(300.0, 0.0, 20.0));
+    assert!(engine.end_pan_with_velocity(3000.0, 0.0, 30.0));
+    engine.pan(1.0, 0.0);
+    assert!(!engine.advance_animations(30.016), "a pan takes the camera from the inertia");
+    // On the plane the map stops where the finger left it.
+    engine.set_camera_position(40.7, -74.0, 12.0, 0.0, 0.0).expect("the plane");
+    assert!(!engine.end_pan_with_velocity(3000.0, 0.0, 40.0));
+    assert!(!engine.advance_animations(40.016));
+}
+
+#[test]
 fn a_two_finger_turn_turns_the_map_by_the_sensitivity() {
     use map_render::engine::ROTATION_GESTURE_SENSITIVITY;
     let Some(mut engine) = engine() else { return };
