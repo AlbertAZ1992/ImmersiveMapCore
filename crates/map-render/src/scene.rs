@@ -1,10 +1,14 @@
 // Copyright (c) 2025-2026 Artem Bobkin.
 // SPDX-License-Identifier: MIT
 
-//! What surrounds the map: space behind the globe and its stars. The web's
-//! `SpaceSettings` and `StarfieldSettings` (`configuration/scene-settings.ts`)
+//! What surrounds the map: space behind the globe and its stars, the
+//! globe's atmosphere, the flat map's sky and the fog on its ground. The
+//! web's `SpaceSettings`, `StarfieldSettings`, `AtmosphereSettings`,
+//! `FogSettings` and `GroundFogSettings` (`configuration/scene-settings.ts`)
 //! with their defaults, and the world pass's clear colour
 //! (`render/frame-clear-color.ts`, the Swift `RenderFrameClearColor`).
+
+use map_style::support::ZoomCurve;
 
 /// Space behind the globe and the stars.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,13 +54,112 @@ impl Default for StarfieldSettings {
     }
 }
 
-/// What surrounds the map: the scene group of the map's settings, so far
-/// space and the stars. The air (the atmosphere and the flat map's sky)
-/// joins it when it is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// The globe's atmosphere: a dense band hugging the limb, a wide faint
+/// glow into space, a whitening at the edge and a narrow rim over the
+/// surface, brighter on the sun's side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtmosphereSettings {
+    pub is_enabled: bool,
+    /// Its colour, RGB in 0...1.
+    pub color: [f64; 3],
+    pub intensity: f64,
+    /// The shell's thickness by the camera zoom, a scale of its widths:
+    /// thick round the whole planet, thin as the camera comes down.
+    pub thickness: ZoomCurve,
+    /// How much darker the halo is on the night side, 0 to 1.
+    pub sun_influence: f64,
+}
+
+impl Default for AtmosphereSettings {
+    fn default() -> Self {
+        AtmosphereSettings { is_enabled: true, color: [0.008, 0.18, 0.482], intensity: 1.2, thickness: ZoomCurve::new([(2.0, 3.0), (6.0, 0.25)]), sun_influence: 0.69 }
+    }
+}
+
+/// The flat map's sky above the horizon line: the horizon's colour at the
+/// line, glowing into the sky's colour above it. Off, nothing is painted
+/// above the line but the map's colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogSettings {
+    pub is_enabled: bool,
+    pub sky_color: [f64; 3],
+    pub horizon_color: [f64; 3],
+}
+
+impl FogSettings {
+    /// The day's air: a blue sky whitening toward the line.
+    pub fn day() -> FogSettings {
+        FogSettings { is_enabled: true, sky_color: [0.4, 0.66, 1.0], horizon_color: [0.97, 0.97, 0.98] }
+    }
+
+    /// The night's air (the web's `nightFogSettings`): a navy sky and horizon.
+    pub fn night() -> FogSettings {
+        FogSettings { is_enabled: true, sky_color: [0.03, 0.05, 0.11], horizon_color: [0.09, 0.12, 0.22] }
+    }
+}
+
+impl Default for FogSettings {
+    fn default() -> Self {
+        FogSettings::day()
+    }
+}
+
+/// The fog on the flat map's ground: thickest at the ground, thinning by e
+/// every `height_meters` up, gathered along the view ray past
+/// `start_distance_meters` and coming in over `start_softness_meters`. The
+/// lengths and the density follow the camera zoom (read geometrically
+/// between their stops), so the far ground fades into the air at every
+/// scale. The globe has none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundFogSettings {
+    pub is_enabled: bool,
+    pub density_per_kilometer: ZoomCurve,
+    pub height_meters: ZoomCurve,
+    pub start_distance_meters: ZoomCurve,
+    pub start_softness_meters: ZoomCurve,
+    /// Its colour; `None` for the air's horizon colour (`FogSettings`).
+    pub color: Option<[f64; 3]>,
+    /// The most it veils, 0 to 1, by the camera zoom.
+    pub maximum_opacity: ZoomCurve,
+    /// Whether it veils the buildings and the models too.
+    pub veils_buildings: bool,
+    /// Whether the fog takes the sky's colour above the horizon line, as
+    /// the sky behind a veiled building is.
+    pub takes_sky_color: bool,
+    /// Whether its heights are from sea level rather than the plane the
+    /// ground is drawn from (the same until the relief is drawn).
+    pub heights_from_sea_level: bool,
+    /// The altitude the density is stated at, with the heights from sea level.
+    pub base_altitude_meters: f64,
+}
+
+impl Default for GroundFogSettings {
+    fn default() -> Self {
+        GroundFogSettings {
+            is_enabled: true,
+            density_per_kilometer: ZoomCurve::new([(7.0, 0.0019), (12.0, 0.06), (16.0, 1.4), (22.0, 6.0)]),
+            height_meters: ZoomCurve::new([(7.0, 256_000.0), (12.0, 8000.0), (16.0, 150.0), (22.0, 60.0)]),
+            start_distance_meters: ZoomCurve::new([(7.0, 1_280_000.0), (12.0, 40_000.0), (16.0, 400.0), (22.0, 250.0)]),
+            start_softness_meters: ZoomCurve::new([(7.0, 4_800_000.0), (12.0, 150_000.0), (16.0, 800.0), (22.0, 950.0)]),
+            color: None,
+            maximum_opacity: ZoomCurve::new([(8.0, 0.0), (10.0, 1.0)]),
+            veils_buildings: true,
+            takes_sky_color: false,
+            heights_from_sea_level: true,
+            base_altitude_meters: 0.0,
+        }
+    }
+}
+
+/// What surrounds the map: the scene group of the map's settings.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSettings {
     pub space: SpaceSettings,
     pub starfield: StarfieldSettings,
+    pub atmosphere: AtmosphereSettings,
+    /// The flat map's sky. `MapEngine::set_night` sets the day's or the night's.
+    pub fog: FogSettings,
+    pub ground_fog: GroundFogSettings,
 }
 
 /// The world pass's clear colour: space for as long as the surface is the

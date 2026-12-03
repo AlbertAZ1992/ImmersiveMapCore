@@ -239,6 +239,8 @@ pub struct FlatTilesSubsystem {
     use_clock: u64,
 
     camera_buffer: wgpu::Buffer,
+    /// The ground fog (`GroundFog` in ground-fog.wgsl), written each frame.
+    fog_buffer: wgpu::Buffer,
     overview_fade_buffer: wgpu::Buffer,
     globe_buffer: wgpu::Buffer,
     /// The globe's grids by their cells a side.
@@ -249,6 +251,8 @@ pub struct FlatTilesSubsystem {
     /// The polar caps, north and south, and their colours.
     caps: [GridMesh; 2],
     cap_colors: [[f32; 4]; 2],
+    /// Whether the plane's horizon backdrop is laid (off for the debug view of uncovered ground).
+    lays_backdrop: bool,
     /// This frame's caps' draw records, on the globe.
     cap_records: Option<[u32; 2]>,
     /// The sphere's placement marks: draw record, stencil reference, grid cells.
@@ -374,7 +378,7 @@ impl FlatTilesSubsystem {
         let camera_buffer = zeroed_uniform(device, "tile camera", pipelines::CAMERA_BYTES);
         let overview_fade_buffer = zeroed_uniform(device, "tile overview fade", pipelines::OVERVIEW_FADE_BYTES);
         let globe_buffer = zeroed_uniform(device, "globe", globe::GLOBE_FRAME_BYTES);
-        // The fog and the shadows at strength zero, until they are ported.
+        // The ground fog, written each frame; the shadows at strength zero until they are ported.
         let fog_buffer = zeroed_uniform(device, "ground fog", pipelines::GROUND_FOG_BYTES);
         let shadow_buffer = zeroed_uniform(device, "shadow", pipelines::SHADOW_BYTES);
         let shadow_mask = texel(device, queue, "ground shadow mask", [255, 255, 255, 255]);
@@ -450,11 +454,13 @@ impl FlatTilesSubsystem {
             previous: Vec::new(),
             use_clock: 0,
             camera_buffer,
+            fog_buffer,
             overview_fade_buffer,
             globe_buffer,
             grids: HashMap::new(),
             caps,
             cap_colors: cap_colors(TileStyle::Day),
+            lays_backdrop: true,
             cap_records: None,
             sphere: false,
             morph: false,
@@ -474,6 +480,11 @@ impl FlatTilesSubsystem {
 
     pub fn stats(&self) -> TileStats {
         self.stats
+    }
+
+    /// Lays the plane's horizon backdrop, or leaves the ground beyond the rings to the clear.
+    pub fn set_lays_backdrop(&mut self, lays: bool) {
+        self.lays_backdrop = lays;
     }
 
     /// Parses the tiles in `style` from now on, keeping the ones held as
@@ -942,6 +953,30 @@ impl FlatTilesSubsystem {
     }
 }
 
+/// The flat map's horizon backdrop (the web's `TileWorkingSet.horizonBackdrops`):
+/// the world tile under every placement, flat on the plane. The rules' bands
+/// end somewhere, and from a tilted camera the ground beyond the last band
+/// would show the clear colour under the sky; the backdrop is the ground
+/// there, fogged like the rest. Its mark is the coarsest, so every other
+/// placement paints over it. The web draws it as a 64-texel texture; until
+/// the raster ground is ported it draws its fills, without lines or labels.
+const HORIZON_BACKDROP_TILE: T = T { z: 0, x: 0, y: 0 };
+const HORIZON_BACKDROP_RULES: Rules = Rules { lines: false, labels: false, raster: -1 };
+
+/// The backdrop once per world copy the targets stand in.
+fn horizon_backdrops(targets: &[(Slot, Rules)]) -> Vec<Placement> {
+    let mut wraps: Vec<i32> = targets.iter().map(|(slot, _)| slot.wrap).collect();
+    wraps.sort_unstable();
+    wraps.dedup();
+    wraps
+        .into_iter()
+        .map(|wrap| {
+            let slot = Slot { tile: HORIZON_BACKDROP_TILE, wrap };
+            Placement { source: HORIZON_BACKDROP_TILE, place_in: slot, slot, rules: HORIZON_BACKDROP_RULES, terrain: None, displacement: None }
+        })
+        .collect()
+}
+
 impl RenderSubsystem for FlatTilesSubsystem {
     fn name(&self) -> &'static str {
         "flat tiles"
@@ -965,9 +1000,15 @@ impl RenderSubsystem for FlatTilesSubsystem {
                 (Slot { tile, wrap: target.tile.wrap }, Rules { lines: target.lines, labels: target.labels, raster: -1 })
             })
             .collect();
-        self.want(&targets);
+        let flat = view.presentation.surface_mode == SurfaceMode::Flat && self.lays_backdrop;
+        // The plane's horizon backdrop wants the world tile too.
+        let backdrop_slot = (Slot { tile: HORIZON_BACKDROP_TILE, wrap: 0 }, HORIZON_BACKDROP_RULES);
+        self.want(&if flat { targets.iter().copied().chain([backdrop_slot]).collect() } else { targets.clone() });
         let resident: Vec<T> = self.resident.keys().map(|&(z, x, y)| T { z, x, y }).collect();
-        let placements = planner::plan(&PlannerInput { targets: &targets, resident: &resident, backdrop_zoom: None, descendant_search_depth: i32::MAX, previous: &self.previous }, &mut NoRelief);
+        let mut placements = planner::plan(&PlannerInput { targets: &targets, resident: &resident, backdrop_zoom: None, descendant_search_depth: i32::MAX, previous: &self.previous }, &mut NoRelief);
+        if flat && self.resident.get(&key(HORIZON_BACKDROP_TILE)).is_some_and(|resident| resident.gpu.is_some()) {
+            placements.extend(horizon_backdrops(&targets));
+        }
         for tile in placements.iter().map(|placement| placement.source).chain(targets.iter().map(|(slot, _)| slot.tile)) {
             if let Some(resident) = self.resident.get_mut(&key(tile)) {
                 resident.last_used = self.use_clock;
@@ -1011,6 +1052,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.camera_buffer, 0, &camera);
+        queue.write_buffer(&self.fog_buffer, 0, &context.ground_fog.bytes());
         // The globe: its matrices under the camera the GPU draws with, the
         // sun at the camera's own zoom faded by the semantic transition, and
         // the hand-over of its look to the plane's at the geometry's.

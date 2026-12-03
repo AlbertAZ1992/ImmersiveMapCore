@@ -20,8 +20,11 @@
 //!
 //! Around the globe is space, with its stars (`starfield`); the frame's
 //! clear colour turns from space into the map's colour as the globe
-//! unrolls (`scene::frame_clear_color`). The settings of both are the
-//! scene's (`set_scene_settings`).
+//! unrolls (`scene::frame_clear_color`). The air is drawn round the
+//! surface's edge (`horizon`): the globe's atmosphere, handing over to the
+//! flat map's sky as it unrolls, and the plane's far ground fades into it
+//! under the ground fog (`ground_fog`). Their settings are the scene's
+//! (`set_scene_settings`); the night has its own air.
 //!
 //! The overview of the globe, when the host hands it over
 //! (`TileSettings::with_overview`), is laid into the tiles of zooms 0 to 7,
@@ -38,7 +41,9 @@ use map_visibility::rule_sets::RingRuleSets;
 use crate::frame::{FrameContext, FrameEngine, FrameFormats, FrameSetup, RenderSubsystem};
 use crate::gpu::GpuContext;
 use crate::render_layer::{RenderPassAvailability, RenderSurfaceMode};
-use crate::scene::{SceneSettings, frame_clear_color};
+use crate::ground_fog::{self, GroundFogInput};
+use crate::horizon::HorizonSubsystem;
+use crate::scene::{FogSettings, SceneSettings, frame_clear_color};
 use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
 use map_style::style::{Attribution, AttributionCredit};
@@ -164,17 +169,22 @@ impl TileSettings {
         TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day)
     }
 }
-/// The colour behind the flat map, until the sky and the fog are drawn:
-/// what shows above the horizon and under a tile not in yet, in sRGB as the
-/// target takes it, and what space brightens into as the globe unrolls. By
-/// day the light blue it has shown; by night the night air's horizon (the
-/// web's `nightFogSettings.horizonColor`), where the web's fog takes the
-/// far ground and its sky meets the line.
+/// The style's map colour (`BaseColors::map`, the land's): what shows
+/// under a tile not in yet, in sRGB as the target takes it, what space
+/// brightens into as the globe unrolls, and the air's colour with the air
+/// off.
 fn map_color(style: TileStyle) -> [f64; 4] {
-    match style {
-        TileStyle::Day => [0.81, 0.87, 0.94, 1.0],
-        TileStyle::Night => [0.09, 0.12, 0.22, 1.0],
-    }
+    use map_style::style::AnyMapStyle;
+    use map_style::style::default::ProtomapsBasemapMapStyle;
+    let map_style = match style {
+        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
+        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
+    };
+    AnyMapStyle::new(&map_style).vector_tile_style().base_colors().map.map(f64::from)
+}
+
+fn rgb(color: [f64; 4]) -> [f64; 3] {
+    [color[0], color[1], color[2]]
 }
 
 #[derive(Debug)]
@@ -228,8 +238,13 @@ pub struct MapEngine {
     style: TileStyle,
     tile_grid: TileGridSubsystem,
     show_tile_grid: bool,
+    /// The debug colour of ground no tile covers, `set_uncovered_color`.
+    uncovered_color: Option<[f64; 4]>,
     starfield: StarfieldSubsystem,
+    horizon: HorizonSubsystem,
     scene: SceneSettings,
+    /// The style's map colour, `map_color(style)`.
+    map_color: [f64; 4],
     /// The frames' clock: since the engine was made, or the time a host fixed.
     started: std::time::Instant,
     fixed_time: Option<f64>,
@@ -337,10 +352,12 @@ impl MapEngine {
         let flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(), gpu.capabilities.clip_distances);
         let scene = SceneSettings::default();
         let starfield = StarfieldSubsystem::new(&gpu.device, formats, &scene);
+        let map_color = map_color(TileStyle::Day);
+        let horizon = HorizonSubsystem::new(&gpu.device, formats, &scene, view_settings().presentation, rgb(map_color));
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, starfield, scene, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), attribution: tiles.resolved_attribution() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), attribution: tiles.resolved_attribution() }
     }
 
     /// The credits of the map's data, each with the zooms it is shown at.
@@ -358,12 +375,13 @@ impl MapEngine {
 
     /// What surrounds the map: space and its stars.
     pub fn scene_settings(&self) -> SceneSettings {
-        self.scene
+        self.scene.clone()
     }
 
     /// New settings for what surrounds the map, drawn from the next frame.
     pub fn set_scene_settings(&mut self, scene: SceneSettings) {
         self.starfield.set_settings(&self.gpu.device, &scene);
+        self.horizon.set_settings(&scene, rgb(self.map_color));
         self.scene = scene;
     }
 
@@ -382,9 +400,16 @@ impl MapEngine {
     /// Draws the map by night, or by day again. The tiles on screen stay
     /// until the ones in the new palette land, so the map never stands
     /// blank; the host draws frames while `is_loading` says so.
+    /// The air goes with it: the night's navy sky, or the day's (the
+    /// web's `night`), the ground fog taking the sky's horizon colour.
     pub fn set_night(&mut self, night: bool) {
         self.style = if night { TileStyle::Night } else { TileStyle::Day };
         self.flat_tiles.set_style(self.style);
+        self.map_color = map_color(self.style);
+        let mut scene = self.scene.clone();
+        scene.fog = if night { FogSettings::night() } else { FogSettings::day() };
+        scene.ground_fog.color = None;
+        self.set_scene_settings(scene);
     }
 
     pub fn is_night(&self) -> bool {
@@ -394,6 +419,15 @@ impl MapEngine {
     /// Draws the coverage over the map, each tile a square coloured by its zoom: the debug view of the tiles.
     pub fn set_tile_grid_visible(&mut self, visible: bool) {
         self.show_tile_grid = visible;
+    }
+
+    /// Paints the ground no tile covers in a colour of its own, the clear's,
+    /// with no horizon backdrop under the tiles: the debug view of coverage
+    /// gaps, which the map's colour otherwise hides as land. `None` restores
+    /// the map's colour and the backdrop.
+    pub fn set_uncovered_color(&mut self, color: Option<[f64; 4]>) {
+        self.uncovered_color = color;
+        self.flat_tiles.set_lays_backdrop(color.is_none());
     }
 
     /// Whether tiles are on their way: the host draws again until they land.
@@ -550,9 +584,19 @@ impl MapEngine {
         self.frame_number += 1;
         let globe_handover = self.settings.presentation.air_handover(view.presentation.globe.transition);
         let time_seconds = self.fixed_time.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
-        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, time_seconds };
-        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, map_color(self.style)) };
-        let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles];
+        let latitude = map_geo::projection::latitude_from_normalized_world_y(view.presentation.camera_state.center_world_mercator[1]);
+        let ground_fog = ground_fog::resolve(&GroundFogInput {
+            fog: &self.scene.ground_fog,
+            sky: &self.scene.fog,
+            presentation: &self.settings.presentation,
+            surface: view.presentation.surface_mode,
+            eye: view.camera.eye,
+            world_units_per_meter: map_geo::projection::world_units_per_meter(latitude, view.presentation.flat.render_map_size),
+            zoom: self.camera.planning_zoom(),
+        });
+        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, time_seconds, ground_fog };
+        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(self.map_color)) };
+        let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles, &mut self.horizon];
         if self.show_tile_grid {
             subsystems.push(&mut self.tile_grid);
         }

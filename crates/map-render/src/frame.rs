@@ -35,6 +35,8 @@ pub struct FrameContext<'a> {
     pub globe_handover: f64,
     /// The frame's clock, seconds: what animates without the camera, such as the stars' twinkle.
     pub time_seconds: f64,
+    /// The fog on the flat map's ground, which what stands on it draws with.
+    pub ground_fog: crate::ground_fog::GroundFogUniform,
 }
 
 /// A feature's drawing, the web's `RenderSubsystem`.

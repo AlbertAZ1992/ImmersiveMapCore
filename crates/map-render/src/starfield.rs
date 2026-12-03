@@ -251,7 +251,7 @@ impl StarfieldSubsystem {
         });
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("starfield"), size: PARAMS_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("starfield"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: params_buffer.as_entire_binding() }] });
-        let mut subsystem = StarfieldSubsystem { pipeline, params_buffer, bind_group, star_buffer: None, star_count: 0, settings: *settings, draws: false, draws_encoded: std::cell::Cell::new(0) };
+        let mut subsystem = StarfieldSubsystem { pipeline, params_buffer, bind_group, star_buffer: None, star_count: 0, settings: settings.clone(), draws: false, draws_encoded: std::cell::Cell::new(0) };
         subsystem.make_stars(device, settings);
         subsystem
     }
@@ -271,7 +271,7 @@ impl StarfieldSubsystem {
         if settings.starfield != self.settings.starfield {
             self.make_stars(device, settings);
         }
-        self.settings = *settings;
+        self.settings = settings.clone();
     }
 
     /// The star draws encoded so far.

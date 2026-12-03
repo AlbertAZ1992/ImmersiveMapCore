@@ -154,19 +154,35 @@ fn a_two_finger_turn_turns_the_map_by_the_sensitivity() {
     assert!((turned - 0.5 * ROTATION_GESTURE_SENSITIVITY).abs() < 1e-12);
 }
 
-/// The colour of the clear: what a pixel no tile drew keeps on the plane.
-const SKY: [u8; 3] = [206, 223, 239];
-/// Space, the clear round the resting globe (`SpaceSettings::default`).
-const SPACE: [u8; 3] = [2, 3, 8];
-
-/// Whether a pixel is the clear's: the plane's sky or space.
+/// Whether a pixel is space round the globe, the atmosphere's glow over it
+/// included: dark, and with almost no red (the atmosphere's colour has
+/// 0.008 of it, space 2 of 255), where every pixel of the planet has some.
 fn is_background(pixel: &[u8]) -> bool {
-    [SKY, SPACE].iter().any(|clear| pixel[..3].iter().zip(clear).all(|(a, b)| a.abs_diff(*b) <= 2))
+    pixel[0] <= 6 && pixel[1] <= 40 && pixel[2] <= 64
 }
 
 /// Space with no stars in it, for the tests of the planet's own pixels.
 fn starless(engine: &mut MapEngine) {
     engine.set_scene_settings(SceneSettings { starfield: StarfieldSettings { star_count: 0, ..StarfieldSettings::default() }, ..engine.scene_settings() });
+}
+
+/// No atmosphere round the globe: its haze over the limbs left out of the planet's own light.
+fn airless(engine: &mut MapEngine) {
+    let mut scene = engine.scene_settings();
+    scene.atmosphere.is_enabled = false;
+    engine.set_scene_settings(scene);
+}
+
+/// The uncovered ground's debug colour in the coverage tests, as the target stores it.
+const UNCOVERED: [u8; 3] = [255, 0, 255];
+
+fn pixel_at(pixels: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let at = (y * 1080 + x) * 4;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+fn near(pixel: [u8; 3], expected: [u8; 3], tolerance: u8) -> bool {
+    pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= tolerance)
 }
 
 /// Draws until the tiles have landed, or fails after a minute.
@@ -200,6 +216,7 @@ fn the_fixture_tiles_of_moscow_load_and_draw_the_ground_and_the_roads() {
         return;
     }
     let Some(mut engine) = engine() else { return };
+    engine.set_uncovered_color(Some([1.0, 0.0, 1.0, 1.0]));
     // The middle of the fixtures' 3 by 3 block of zoom 14 tiles over central Moscow.
     engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
     let stats = frame_with_tiles(&mut engine);
@@ -210,11 +227,12 @@ fn the_fixture_tiles_of_moscow_load_and_draw_the_ground_and_the_roads() {
 
     let pixels = engine.read_pixels().expect("an offscreen frame");
     keep_frame(&pixels, 1080, 1920, "moscow-z14");
-    let differs = |pixel: &[u8]| pixel[..3].iter().zip(SKY).any(|(a, b)| a.abs_diff(b) > 2);
-    // The middle of the view lies in the fixtures' block: the ground covers it all.
+    // The middle of the view lies in the fixtures' block: the ground covers
+    // it all, no pixel left to the uncovered colour (the test's magenta, a
+    // colour no tile paints; the map's own colour would pass for land).
     let middle: Vec<&[u8]> = (700..1220).flat_map(|y| (300..780).map(move |x| (y * 1080 + x) * 4)).map(|at| &pixels[at..at + 4]).collect();
-    let covered = middle.iter().filter(|pixel| differs(pixel)).count();
-    assert!(covered == middle.len(), "{} of {} pixels in the middle are the sky", middle.len() - covered, middle.len());
+    let uncovered = middle.iter().filter(|pixel| near([pixel[0], pixel[1], pixel[2]], UNCOVERED, 2)).count();
+    assert_eq!(uncovered, 0, "{uncovered} of {} pixels in the middle are uncovered", middle.len());
     // And it is a map, not one fill: many colours, the roads' among them.
     let mut colours: Vec<[u8; 3]> = middle.iter().map(|pixel| [pixel[0] & 0xf0, pixel[1] & 0xf0, pixel[2] & 0xf0]).collect();
     colours.sort_unstable();
@@ -299,6 +317,7 @@ fn the_globe_draws_its_tiles_round_and_lit() {
     }
     let Some(mut engine) = engine() else { return };
     starless(&mut engine);
+    airless(&mut engine);
     // The whole planet over Moscow, the fixtures' tiles of zooms 0 to 2.
     engine.set_camera_position(55.75, 37.62, 0.5, 0.0, 0.0).expect("the globe");
     let stats = frame_with_tiles(&mut engine);
@@ -469,7 +488,7 @@ fn the_stars_shine_round_the_globe_and_never_on_it() {
     // here, as on the web at this camera).
     let lit = differs(&starry, &starless_pixels, (0, 0, 1080, 300));
     assert!(lit > 40, "stars light the space above the planet: {lit} pixels");
-    assert!(starless_pixels[..1080 * 300 * 4].as_chunks::<4>().0.iter().all(|pixel| is_background(pixel)), "space alone without stars");
+    assert!(starless_pixels[..1080 * 300 * 4].as_chunks::<4>().0.iter().all(|pixel| is_background(pixel)), "space and the atmosphere's glow alone without stars");
     // On the planet the stars never show: the middle is the same with and without them.
     assert_eq!(differs(&starry, &starless_pixels, (340, 760, 740, 1160)), 0, "no star on the planet");
     // They twinkle with the clock, off the planet only.
@@ -501,4 +520,69 @@ fn the_stars_shine_round_the_globe_and_never_on_it() {
     stars.set_camera_position(55.75, 37.62, 7.5, 0.0, 0.0).expect("the plane");
     validated_frame(&mut stars);
     assert_eq!(stars.star_draws(), before, "no stars on the plane");
+}
+
+#[test]
+fn the_air_wraps_the_globe_and_lies_over_the_tilted_plane() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the air frame test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let (Some(mut airy), Some(mut airless_engine)) = (engine(), engine()) else { return };
+    starless(&mut airy);
+    starless(&mut airless_engine);
+    airless(&mut airless_engine);
+    let frame = |engine: &mut MapEngine, zoom: f64, pitch: f64, name: &str| {
+        engine.set_frame_time(Some(0.0));
+        engine.set_camera_position(55.75, 37.62, zoom, 0.0, pitch).expect("a camera");
+        frame_with_tiles(engine);
+        let pixels = engine.read_pixels().expect("an offscreen frame");
+        keep_frame(&pixels, 1080, 1920, name);
+        pixels
+    };
+    // The globe: the halo lies over space above the limb, blue, and fades out into it.
+    let (with_air, without) = (frame(&mut airy, 1.0, 0.0, "air-globe-z1"), frame(&mut airless_engine, 1.0, 0.0, "airless-globe-z1"));
+    let limb = (0..1920).find(|&y| !is_background(&pixel_at(&without, 540, y))).expect("the planet is in the view");
+    let halo = pixel_at(&with_air, 540, limb - 20);
+    let bare = pixel_at(&without, 540, limb - 20);
+    assert!(halo[2] > bare[2] + 30 && halo[2] > halo[0] + 30, "the halo is blue over space: {halo:?} against {bare:?}");
+    assert!(near(pixel_at(&with_air, 540, 4), pixel_at(&without, 540, 4), 12), "far from the limb the glow is faint");
+    assert!(near(pixel_at(&with_air, 540, 960), pixel_at(&without, 540, 960), 2), "the planet's middle is untouched");
+
+    // The tilted plane: the sky above the line, its colour at the top whitening toward the line.
+    let day = frame(&mut airy, 13.0, 80.0, "air-tilted-z13");
+    let top = pixel_at(&day, 540, 4);
+    assert!(near(top, [102, 168, 255], 3), "the day's sky at the top: {top:?}");
+    let line = (0..1920).find(|&y| near(pixel_at(&day, 540, y), [247, 247, 250], 2)).expect("the line whitens to the horizon's colour");
+    let brightness = |y: usize| pixel_at(&day, 540, y).iter().map(|&c| u32::from(c)).sum::<u32>();
+    assert!((4..line).step_by(16).collect::<Vec<_>>().windows(2).all(|pair| brightness(pair[0]) <= brightness(pair[1])), "the sky whitens down to the line at {line}");
+    // By night the air is navy.
+    airy.set_night(true);
+    let night = frame(&mut airy, 13.0, 80.0, "air-tilted-night-z13");
+    assert!(near(pixel_at(&night, 540, 4), [8, 13, 28], 3), "the night's sky at the top: {:?}", pixel_at(&night, 540, 4));
+    assert!(near(pixel_at(&night, 540, line), [23, 31, 56], 3), "the night's horizon: {:?}", pixel_at(&night, 540, line));
+
+    // What the air costs over the tilted city, the same camera with and
+    // without it (sky, haze and ground fog off): measured, not asserted.
+    airy.set_night(false);
+    let mut scene = airless_engine.scene_settings();
+    scene.fog.is_enabled = false;
+    scene.ground_fog.is_enabled = false;
+    airless_engine.set_scene_settings(scene);
+    frame(&mut airless_engine, 13.0, 80.0, "airless-tilted-z13");
+    let time = |engine: &mut MapEngine| {
+        let started = Instant::now();
+        for _ in 0..20 {
+            engine.render().expect("a frame");
+            let _ = engine.read_pixels();
+        }
+        started.elapsed().as_secs_f64() * 1000.0 / 20.0
+    };
+    let with = time(&mut airy);
+    let mut scene = airy.scene_settings();
+    scene.ground_fog.is_enabled = false;
+    airy.set_scene_settings(scene);
+    frame(&mut airy, 13.0, 80.0, "air-tilted-fogless-z13");
+    let (fogless, without) = (time(&mut airy), time(&mut airless_engine));
+    eprintln!("air frame: {with:.1} ms with the air, {fogless:.1} ms without the ground fog, {without:.1} ms without, tilted at zoom 13, read back included");
 }

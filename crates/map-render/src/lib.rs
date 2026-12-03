@@ -15,6 +15,8 @@ pub mod engine;
 pub mod frame;
 pub mod globe;
 pub mod gpu;
+pub mod ground_fog;
+pub mod horizon;
 pub mod render_layer;
 pub mod scene;
 pub mod starfield;
@@ -22,4 +24,4 @@ mod tile_grid;
 pub mod tiles;
 
 pub use engine::{EngineError, FrameStats, MapEngine, OVERVIEW_CREDIT, OverviewSettings, TileArchiveLocation, TileSettings};
-pub use scene::{SceneSettings, SpaceSettings, StarfieldSettings};
+pub use scene::{AtmosphereSettings, FogSettings, GroundFogSettings, SceneSettings, SpaceSettings, StarfieldSettings};
