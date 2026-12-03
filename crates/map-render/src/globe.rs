@@ -247,6 +247,42 @@ pub fn cap_grid(stacks: u32, slices: u32, north: bool, max_latitude: f64) -> (Ve
     (lat_lon, indices)
 }
 
+/// Whether any sky shows around the resting sphere (the web's
+/// `GlobeSkyVisibilityMath`): the stars are skipped for a frame the planet
+/// fills, which is every region zoom. The sphere's projection is convex, so
+/// the frame shows sky if and only if one of its corners does: four
+/// ray-sphere tests, along the corners' rays from `eye` through the far
+/// plane of `inverse_projection_view` (the CPU camera's, GL clip depth), at
+/// the sphere of `radius` a radius behind the view. Valid on the resting
+/// sphere only: mid-morph the surface leaves this sphere.
+pub fn is_sky_visible(inverse_projection_view: &Mat4, eye: [f64; 3], radius: f64) -> bool {
+    let m = inverse_projection_view;
+    let to_center = [-eye[0], -eye[1], -radius - eye[2]];
+    for corner_x in [-1.0, 1.0] {
+        for corner_y in [-1.0, 1.0] {
+            // The far plane's corner: M * (x, y, 1, 1).
+            let far = |row: usize| m[row] * corner_x + m[4 + row] * corner_y + m[8 + row] + m[12 + row];
+            let w = far(3);
+            if w.abs() <= 1e-9 {
+                return true;
+            }
+            let ray = [far(0) / w - eye[0], far(1) / w - eye[1], far(2) / w - eye[2]];
+            let length = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt();
+            let along = (to_center[0] * ray[0] + to_center[1] * ray[1] + to_center[2] * ray[2]) / length;
+            // The planet is behind the eye along this corner: sky.
+            if along <= 0.0 {
+                return true;
+            }
+            let perpendicular_squared = to_center[0] * to_center[0] + to_center[1] * to_center[1] + to_center[2] * to_center[2] - along * along;
+            // The corner's ray misses the planet: sky.
+            if perpendicular_squared > radius * radius {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +430,34 @@ mod tests {
         assert_eq!(at(152), 0.7);
         assert_eq!([at(160), at(164), at(168), at(172)], [0.0, 0.6, 0.8, 0.5]);
         assert_eq!([at(176), at(188)], [0.1, 0.25]);
+    }
+
+    /// A camera `distance` above the sphere's near point, looking at its centre.
+    fn camera_over(radius: f64, distance: f64, aspect: f64) -> (Mat4, [f64; 3]) {
+        let eye = [0.0, 0.0, distance];
+        let view = matrix::look_at(eye, [0.0, 0.0, -radius], [0.0, 1.0, 0.0]);
+        let projection = matrix::perspective(std::f64::consts::FRAC_PI_4, aspect, 0.01, 200.0);
+        (matrix::inverted(&matrix::multiply(&projection, &view)).expect("invertible"), eye)
+    }
+
+    #[test]
+    fn sky_shows_round_a_far_planet_and_not_past_a_near_one() {
+        let radius = 1.0;
+        // Far off, the planet is a disc in the middle of the view.
+        let (inverse, eye) = camera_over(radius, 5.0, 16.0 / 9.0);
+        assert!(is_sky_visible(&inverse, eye, radius));
+        // Close in, it fills the view to every corner.
+        let (inverse, eye) = camera_over(radius, 0.05, 16.0 / 9.0);
+        assert!(!is_sky_visible(&inverse, eye, radius));
+        // The corners' rays leave at atan(tan(22.5°) * sqrt(1 + aspect²)),
+        // 40.2° from the nadir at 16:9; the planet's limb is at
+        // asin(R / (R + h)), there from h = 0.549 up.
+        let corner = (std::f64::consts::FRAC_PI_8.tan() * (1.0 + (16.0f64 / 9.0).powi(2)).sqrt()).atan();
+        let threshold = radius / corner.sin() - radius;
+        assert!((threshold - 0.549).abs() < 1e-3);
+        let (inverse, eye) = camera_over(radius, threshold - 0.01, 16.0 / 9.0);
+        assert!(!is_sky_visible(&inverse, eye, radius));
+        let (inverse, eye) = camera_over(radius, threshold + 0.01, 16.0 / 9.0);
+        assert!(is_sky_visible(&inverse, eye, radius));
     }
 }

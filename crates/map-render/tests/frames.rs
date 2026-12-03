@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use map_render::{EngineError, MapEngine, TileArchiveLocation, TileSettings};
+use map_render::{EngineError, MapEngine, SceneSettings, StarfieldSettings, TileArchiveLocation, TileSettings};
 
 /// The fixture archive, `fixtures.pmtiles` of the fixtures `FIXTURES`
 /// names, else of the workspace's, as the core's other fixture tests read.
@@ -154,8 +154,20 @@ fn a_two_finger_turn_turns_the_map_by_the_sensitivity() {
     assert!((turned - 0.5 * ROTATION_GESTURE_SENSITIVITY).abs() < 1e-12);
 }
 
-/// The colour of the clear: what a pixel no tile drew keeps.
+/// The colour of the clear: what a pixel no tile drew keeps on the plane.
 const SKY: [u8; 3] = [206, 223, 239];
+/// Space, the clear round the resting globe (`SpaceSettings::default`).
+const SPACE: [u8; 3] = [2, 3, 8];
+
+/// Whether a pixel is the clear's: the plane's sky or space.
+fn is_background(pixel: &[u8]) -> bool {
+    [SKY, SPACE].iter().any(|clear| pixel[..3].iter().zip(clear).all(|(a, b)| a.abs_diff(*b) <= 2))
+}
+
+/// Space with no stars in it, for the tests of the planet's own pixels.
+fn starless(engine: &mut MapEngine) {
+    engine.set_scene_settings(SceneSettings { starfield: StarfieldSettings { star_count: 0, ..StarfieldSettings::default() }, ..engine.scene_settings() });
+}
 
 /// Draws until the tiles have landed, or fails after a minute.
 fn frame_with_tiles(engine: &mut MapEngine) -> map_render::FrameStats {
@@ -271,7 +283,7 @@ fn background_share(pixels: &[u8], region: (usize, usize, usize, usize)) -> f64 
         for x in (x0..x1).step_by(8) {
             let at = (y * 1080 + x) * 4;
             total += 1;
-            if pixels[at..at + 3].iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+            if is_background(&pixels[at..at + 3]) {
                 background += 1;
             }
         }
@@ -286,6 +298,7 @@ fn the_globe_draws_its_tiles_round_and_lit() {
         return;
     }
     let Some(mut engine) = engine() else { return };
+    starless(&mut engine);
     // The whole planet over Moscow, the fixtures' tiles of zooms 0 to 2.
     engine.set_camera_position(55.75, 37.62, 0.5, 0.0, 0.0).expect("the globe");
     let stats = frame_with_tiles(&mut engine);
@@ -302,7 +315,7 @@ fn the_globe_draws_its_tiles_round_and_lit() {
         for y in (900..1020).step_by(4) {
             for x in (x0..x1).step_by(4) {
                 let at = (y * 1080 + x) * 4;
-                if !pixels[at..at + 3].iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+                if !is_background(&pixels[at..at + 3]) {
                     sum += (pixels[at] as f64 + pixels[at + 1] as f64 + pixels[at + 2] as f64) / 3.0;
                     count += 1.0;
                 }
@@ -350,6 +363,7 @@ fn the_polar_cap_closes_the_globe_past_the_last_tile_row() {
         return;
     }
     let Some(mut engine) = engine() else { return };
+    starless(&mut engine);
     // Over the Mercator edge's last latitude the pole lies a few degrees north of the middle of the view.
     engine.set_camera_position(85.0, 37.62, 1.0, 0.0, 0.0).expect("the north");
     let stats = frame_with_tiles(&mut engine);
@@ -368,7 +382,7 @@ fn ground_colours(pixels: &[u8], (x0, y0, x1, y1): (usize, usize, usize, usize))
         for x in (x0..x1).step_by(2) {
             let at = (y * 1080 + x) * 4;
             let pixel = &pixels[at..at + 3];
-            if !pixel.iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+            if !is_background(pixel) {
                 *colours.entry([pixel[0] & 0xf0, pixel[1] & 0xf0, pixel[2] & 0xf0]).or_insert(0) += 1;
             }
         }
@@ -384,6 +398,8 @@ fn the_overview_paints_the_biomes_on_the_globe_and_credits_them() {
     }
     let with = tile_settings().with_overview(std::sync::Arc::from(map_assets::OVERVIEW.bytes));
     let (Some(mut plain), Some(mut overview)) = (engine(), engine_with(&with)) else { return };
+    starless(&mut plain);
+    starless(&mut overview);
     // Africa from above, the Sahara to the rain forest, the fixtures' globe tiles.
     let frame = |engine: &mut MapEngine, name: &str| {
         engine.set_camera_position(8.0, 20.0, 2.5, 0.0, 0.0).expect("Africa");
@@ -415,4 +431,74 @@ fn the_overview_paints_the_biomes_on_the_globe_and_credits_them() {
     assert_eq!(plain.visible_credits(), ["© OpenStreetMap"]);
     overview.set_camera_position(8.0, 20.0, 8.5, 0.0, 0.0).expect("nearer");
     assert_eq!(overview.visible_credits(), ["© OpenStreetMap"]);
+}
+
+#[test]
+fn the_stars_shine_round_the_globe_and_never_on_it() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the starfield frame test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let (Some(mut stars), Some(mut plain)) = (engine(), engine()) else { return };
+    starless(&mut plain);
+    let frame = |engine: &mut MapEngine, zoom: f64, time: f64, name: &str| {
+        engine.set_frame_time(Some(time));
+        engine.set_camera_position(55.75, 37.62, zoom, 0.0, 0.0).expect("the globe");
+        frame_with_tiles(engine);
+        let pixels = engine.read_pixels().expect("an offscreen frame");
+        keep_frame(&pixels, 1080, 1920, name);
+        pixels
+    };
+    // The whole planet, with space above and below it.
+    let before = stars.star_draws();
+    let (starry, starless_pixels) = (frame(&mut stars, 1.0, 0.0, "stars-z1"), frame(&mut plain, 1.0, 0.0, "starless-z1"));
+    assert!(stars.star_draws() > before, "the stars are drawn round the globe");
+    assert_eq!(plain.star_draws(), 0, "no stars, no draw");
+    let differs = |a: &[u8], b: &[u8], (x0, y0, x1, y1): (usize, usize, usize, usize)| {
+        let mut count = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = (y * 1080 + x) * 4;
+                count += usize::from(a[at..at + 3].iter().zip(&b[at..at + 3]).any(|(a, b)| a.abs_diff(*b) > 2));
+            }
+        }
+        count
+    };
+    // Above the planet: stars on space, where the starless frame is space
+    // alone. The sky is sparse there, a few dozen sprites (about 90 pixels
+    // here, as on the web at this camera).
+    let lit = differs(&starry, &starless_pixels, (0, 0, 1080, 300));
+    assert!(lit > 40, "stars light the space above the planet: {lit} pixels");
+    assert!(starless_pixels[..1080 * 300 * 4].as_chunks::<4>().0.iter().all(|pixel| is_background(pixel)), "space alone without stars");
+    // On the planet the stars never show: the middle is the same with and without them.
+    assert_eq!(differs(&starry, &starless_pixels, (340, 760, 740, 1160)), 0, "no star on the planet");
+    // They twinkle with the clock, off the planet only.
+    let later = frame(&mut stars, 1.0, 1.5, "stars-z1-later");
+    assert!(differs(&starry, &later, (0, 0, 1080, 300)) > 0, "the stars twinkle");
+    assert_eq!(differs(&starry, &later, (340, 760, 740, 1160)), 0, "the planet does not");
+
+    // What the stars cost, the same camera with and without them: measured, not asserted.
+    let time = |engine: &mut MapEngine| {
+        let started = Instant::now();
+        for _ in 0..20 {
+            engine.render().expect("a frame");
+            let _ = engine.read_pixels();
+        }
+        started.elapsed().as_secs_f64() * 1000.0 / 20.0
+    };
+    let (with, without) = (time(&mut stars), time(&mut plain));
+    eprintln!("star frame: {with:.1} ms with the stars, {without:.1} ms without, read back included");
+
+    // Where the resting planet fills the view the stars are not drawn at all.
+    let before = stars.star_draws();
+    frame(&mut stars, 4.5, 0.0, "stars-z4.5");
+    assert_eq!(stars.star_draws(), before, "no star draw where the planet fills the view");
+    // Through the unroll they are, as space gives way to the map's colour, and on the plane they are not.
+    stars.set_camera_position(55.75, 37.62, 6.6, 0.0, 0.0).expect("the unroll");
+    validated_frame(&mut stars);
+    assert!(stars.star_draws() > before, "the stars stay through the unroll");
+    let before = stars.star_draws();
+    stars.set_camera_position(55.75, 37.62, 7.5, 0.0, 0.0).expect("the plane");
+    validated_frame(&mut stars);
+    assert_eq!(stars.star_draws(), before, "no stars on the plane");
 }

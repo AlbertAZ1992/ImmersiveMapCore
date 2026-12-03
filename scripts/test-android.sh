@@ -69,7 +69,7 @@ for test in "${tests[@]}"; do
   summary=$(echo "$output" | grep '^test result' || true)
   echo "$name: ${summary:-no result}"
   # What the GPU tests found: the adapter, the pipelines, what the device lacks.
-  echo "$output" | grep -E '^adapter:|pipelines built|^skipped:|^globe frame:' || true
+  echo "$output" | grep -E '^adapter:|pipelines built|^skipped:|^globe frame:|^star frame:' || true
   if echo "$output" | grep -q 'EXIT=0'; then
     passed=$((passed + $(echo "$summary" | sed -n 's/.* \([0-9][0-9]*\) passed.*/\1/p')))
   else

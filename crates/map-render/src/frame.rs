@@ -33,6 +33,8 @@ pub struct FrameContext<'a> {
     /// How far the globe's look has been handed over to the plane's
     /// (`PresentationSettings::air_handover` at the geometry's transition).
     pub globe_handover: f64,
+    /// The frame's clock, seconds: what animates without the camera, such as the stars' twinkle.
+    pub time_seconds: f64,
 }
 
 /// A feature's drawing, the web's `RenderSubsystem`.
