@@ -73,13 +73,17 @@ fn globeTransitionFlatWorldPosition(normalizedWorldX: f32, mercatorY: f32, refer
 }
 
 /// The azimuthal-equidistant image of a sphere position about the view
-/// centre: arc times departure bearing.
+/// centre: arc times departure bearing. The arc's angle is the angle
+/// between the point's offset from the sphere's centre and the view axis,
+/// taken with atan2: acos(z / radius) turns any rounding in the offset's
+/// length into a large angle near the centre, or into none once the cosine
+/// clamps to 1, and the unroll then drew wedges fanning out from the view
+/// centre on drivers that round a little more (Mesa's).
 fn globeUnrollChartAE(sphereWorldPosition: vec3f, radius: f32) -> vec2f {
     let fromCenter = sphereWorldPosition - vec3f(0.0, 0.0, -radius);
-    let cosTheta = clamp(fromCenter.z / max(radius, 1e-6), -1.0, 1.0);
-    let arcSphere = radius * acos(cosTheta);
     let dirSphere = fromCenter.xy;
     let dirSphereLength = length(dirSphere);
+    let arcSphere = radius * atan2(dirSphereLength, fromCenter.z);
     return select(vec2f(0.0), dirSphere * (arcSphere / dirSphereLength), dirSphereLength > 1e-6);
 }
 
