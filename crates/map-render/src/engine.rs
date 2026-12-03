@@ -17,6 +17,10 @@
 //! `ImmersiveMapSettings.night`): the built-in style's palettes. A switch
 //! keeps the map on screen while its tiles are parsed again in the other
 //! palette (`FlatTilesSubsystem::set_style`).
+//!
+//! The overview of the globe, when the host hands it over
+//! (`TileSettings::with_overview`), is laid into the tiles of zooms 0 to 7,
+//! and its credit joins the tile source's (`visible_credits`).
 
 use map_camera::controller::{CameraPositionError, CameraStateController};
 use map_camera::flight::{CameraFlightAnimator, FlightAltitude, FlightRoute};
@@ -30,13 +34,25 @@ use crate::frame::{FrameContext, FrameEngine, FrameFormats, FrameSetup, RenderSu
 use crate::gpu::GpuContext;
 use crate::render_layer::{RenderPassAvailability, RenderSurfaceMode};
 use crate::tile_grid::TileGridSubsystem;
-use crate::tiles::archive::{Archive, ByteRanges, FileRanges, HttpRanges};
+use map_style::style::{Attribution, AttributionCredit};
+
+use crate::tiles::archive::{Archive, ByteRanges, FileRanges, HttpRanges, MemoryRanges};
 use crate::tiles::cache::DiskCache;
 use crate::tiles::loader::{TileLoader, TileStyle};
 use crate::tiles::subsystem::{FlatTilesSubsystem, TileStats};
 
 /// The hosted archive the web's map reads by default (`ImmersiveMapTilesService.tileArchiveURL`).
 pub const HOSTED_TILE_ARCHIVE: &str = "https://tiles.immersivemap.dev/20260922.pmtiles";
+/// The credit the hosted archive's tiles require: OpenStreetMap data, under
+/// the ODbL (`ImmersiveMapTilesService.attribution`).
+pub fn hosted_attribution() -> Attribution {
+    Attribution::single("© OpenStreetMap", Some("https://www.openstreetmap.org/copyright".to_owned()))
+}
+
+/// The words of the overview's credit (`map_assets::OVERVIEW_CREDIT`),
+/// here so the renderer need not depend on the assets it is handed.
+pub const OVERVIEW_CREDIT: &str = "Biomes © RESOLVE, CC BY 4.0";
+
 /// The disk the cache of fetched tiles may take.
 const DISK_CACHE_BYTES: u64 = 256 << 20;
 
@@ -49,19 +65,84 @@ pub enum TileArchiveLocation {
     File(std::path::PathBuf),
 }
 
-/// The map's tiles: the archive, and a folder for the cache of fetched tiles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The overview of the globe the host ships (`map_assets::OVERVIEW`): the
+/// biomes, lakes and roads laid into the tiles of zooms 0 to 7. The web's
+/// and iOS's `TileSettings.OverviewSettings`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverviewSettings {
+    /// Whether the overview's layers are laid into the tiles. On by default.
+    /// Off, the overview zooms draw the tile source's own land cover alone.
+    pub is_enabled: bool,
+    /// The camera zoom the overview's credit (the biomes' licence asks for
+    /// one) is shown up to, not including: about where the overview's
+    /// biomes give way to the tiles' own land cover. 8 by default.
+    pub credit_maximum_zoom: f64,
+}
+
+impl Default for OverviewSettings {
+    fn default() -> Self {
+        OverviewSettings { is_enabled: true, credit_maximum_zoom: 8.0 }
+    }
+}
+
+/// The map's tiles: the archive, a folder for the cache of fetched tiles,
+/// and the overview laid into them.
+#[derive(Clone, PartialEq)]
 pub struct TileSettings {
     pub archive: TileArchiveLocation,
     pub cache_dir: Option<std::path::PathBuf>,
     /// The loader's threads, `None` for the device's default.
     pub loader_threads: Option<usize>,
+    /// The overview archive's bytes, `map_assets::OVERVIEW` as the host
+    /// ships it, or `None` for a host that ships none: the overview zooms
+    /// then draw the tiles' own land cover, with no credit for it.
+    pub overview_archive: Option<std::sync::Arc<[u8]>>,
+    pub overview: OverviewSettings,
+    /// The tile source's credit, which the badge shows with the overview's
+    /// (`MapEngine::attribution`).
+    pub attribution: Attribution,
+}
+
+/// The overview archive by its size: its bytes are not for a log.
+impl std::fmt::Debug for TileSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TileSettings")
+            .field("archive", &self.archive)
+            .field("cache_dir", &self.cache_dir)
+            .field("loader_threads", &self.loader_threads)
+            .field("overview_archive", &self.overview_archive.as_ref().map(|bytes| format!("{} bytes", bytes.len())))
+            .field("overview", &self.overview)
+            .field("attribution", &self.attribution)
+            .finish()
+    }
 }
 
 impl TileSettings {
-    /// The hosted archive, its tiles kept under `cache_dir`.
+    /// The hosted archive, its tiles kept under `cache_dir`, with no overview.
     pub fn hosted(cache_dir: Option<std::path::PathBuf>) -> TileSettings {
-        TileSettings { archive: TileArchiveLocation::Url(HOSTED_TILE_ARCHIVE.to_owned()), cache_dir, loader_threads: None }
+        TileSettings { archive: TileArchiveLocation::Url(HOSTED_TILE_ARCHIVE.to_owned()), cache_dir, loader_threads: None, overview_archive: None, overview: OverviewSettings::default(), attribution: hosted_attribution() }
+    }
+
+    /// The same tiles with the overview the host ships laid in.
+    pub fn with_overview(mut self, archive: std::sync::Arc<[u8]>) -> TileSettings {
+        self.overview_archive = Some(archive);
+        self
+    }
+
+    /// Whether the overview is laid into the tiles: shipped and enabled.
+    pub fn lays_overview(&self) -> bool {
+        self.overview.is_enabled && self.overview_archive.is_some()
+    }
+
+    /// The credits the badge shows: the tile source's, and the overview's
+    /// up to its zoom while it is laid in. The web's
+    /// `ImmersiveMapSettings.resolvedAttribution`, without the relief, which
+    /// this port does not draw yet.
+    pub fn resolved_attribution(&self) -> Attribution {
+        if self.attribution.is_empty() || !self.lays_overview() {
+            return self.attribution.clone();
+        }
+        self.attribution.appending(AttributionCredit::in_zooms(OVERVIEW_CREDIT, 0.0..self.overview.credit_maximum_zoom))
     }
 
     fn loader(&self) -> TileLoader {
@@ -72,7 +153,8 @@ impl TileSettings {
         let archive = Archive::new(ranges);
         // Named by the archive's identity alone: made without the network, read offline.
         let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &archive.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
-        TileLoader::new(archive, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day)
+        let overview = self.overview_archive.as_ref().filter(|_| self.overview.is_enabled).map(|bytes| Archive::new(Box::new(MemoryRanges::new("overview", bytes.clone()))));
+        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day)
     }
 }
 /// The colour behind the map, until the sky and the fog are drawn: what
@@ -149,6 +231,8 @@ pub struct MapEngine {
     pixels_per_point: f64,
     /// The camera's animation, the double tap's flight.
     flight: CameraFlightAnimator,
+    /// The credits of the map's data (`TileSettings::resolved_attribution`).
+    attribution: Attribution,
 }
 
 /// How many times a drag across the view's full height sweeps the reachable
@@ -241,7 +325,20 @@ impl MapEngine {
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), attribution: tiles.resolved_attribution() }
+    }
+
+    /// The credits of the map's data, each with the zooms it is shown at.
+    pub fn attribution(&self) -> &Attribution {
+        &self.attribution
+    }
+
+    /// The badge's credits at the camera's zoom now, in order: what a host
+    /// shows along the map's edge (the web's `attribution-badge-line`).
+    /// Ask again after a frame: a credit comes and goes with the zoom.
+    pub fn visible_credits(&self) -> Vec<String> {
+        let zoom = self.camera.camera_state().zoom;
+        self.attribution.credits_at_zoom(Some(zoom)).into_iter().map(|credit| credit.text.clone()).collect()
     }
 
     /// Draws the coverage over the map, each tile a square coloured by its zoom: the debug view of the tiles.

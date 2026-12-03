@@ -23,11 +23,15 @@ fn fixture_archive() -> Option<PathBuf> {
 /// there: the frames draw no tiles, and everything else is tested the same.
 fn tile_settings() -> TileSettings {
     let archive = fixture_archive().unwrap_or_else(|| PathBuf::from("no-archive.pmtiles"));
-    TileSettings { archive: TileArchiveLocation::File(archive), cache_dir: None, loader_threads: Some(2) }
+    TileSettings { archive: TileArchiveLocation::File(archive), cache_dir: None, loader_threads: Some(2), ..TileSettings::hosted(None) }
 }
 
 fn engine() -> Option<MapEngine> {
-    match pollster::block_on(MapEngine::offscreen(1080, 1920, &tile_settings())) {
+    engine_with(&tile_settings())
+}
+
+fn engine_with(tiles: &TileSettings) -> Option<MapEngine> {
+    match pollster::block_on(MapEngine::offscreen(1080, 1920, tiles)) {
         Ok(engine) => Some(engine),
         Err(EngineError::NoAdapter(why)) => {
             eprintln!("no GPU adapter, the frame tests are skipped: {why}");
@@ -354,4 +358,61 @@ fn the_polar_cap_closes_the_globe_past_the_last_tile_row() {
     keep_frame(&pixels, 1080, 1920, "globe-north-cap");
     // Past the tiles' last row the planet goes on: no background shows through at the pole.
     assert!(background_share(&pixels, (440, 760, 640, 960)) < 0.01, "the pole is covered");
+}
+
+/// The colours of a region's pixels that are not the background, each
+/// channel to its top four bits, with how many pixels wear each.
+fn ground_colours(pixels: &[u8], (x0, y0, x1, y1): (usize, usize, usize, usize)) -> std::collections::HashMap<[u8; 3], usize> {
+    let mut colours = std::collections::HashMap::new();
+    for y in (y0..y1).step_by(2) {
+        for x in (x0..x1).step_by(2) {
+            let at = (y * 1080 + x) * 4;
+            let pixel = &pixels[at..at + 3];
+            if !pixel.iter().zip(SKY).all(|(a, b)| a.abs_diff(b) <= 2) {
+                *colours.entry([pixel[0] & 0xf0, pixel[1] & 0xf0, pixel[2] & 0xf0]).or_insert(0) += 1;
+            }
+        }
+    }
+    colours
+}
+
+#[test]
+fn the_overview_paints_the_biomes_on_the_globe_and_credits_them() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures at {}, the overview frame test is skipped", std::env::var("FIXTURES").unwrap_or_else(|_| "the workspace's fixtures".to_owned()));
+        return;
+    }
+    let with = tile_settings().with_overview(std::sync::Arc::from(map_assets::OVERVIEW.bytes));
+    let (Some(mut plain), Some(mut overview)) = (engine(), engine_with(&with)) else { return };
+    // Africa from above, the Sahara to the rain forest, the fixtures' globe tiles.
+    let frame = |engine: &mut MapEngine, name: &str| {
+        engine.set_camera_position(8.0, 20.0, 2.5, 0.0, 0.0).expect("Africa");
+        let stats = frame_with_tiles(engine);
+        assert!(stats.spherical, "{stats:?}");
+        let pixels = engine.read_pixels().expect("an offscreen frame");
+        keep_frame(&pixels, 1080, 1920, name);
+        pixels
+    };
+    let (plain_pixels, overview_pixels) = (frame(&mut plain, "africa-z2.5-plain"), frame(&mut overview, "africa-z2.5-overview"));
+    // The middle of the view, all of it land.
+    let region = (340, 760, 740, 1160);
+    let (plain_colours, overview_colours) = (ground_colours(&plain_pixels, region), ground_colours(&overview_pixels, region));
+    // Without the overview, the land the tiles' own cover leaves bare is
+    // the plain land's near white; with it, the biomes paint it all.
+    let bare_share = |colours: &std::collections::HashMap<[u8; 3], usize>| {
+        let total: usize = colours.values().sum();
+        let bare: usize = colours.iter().filter(|(colour, _)| colour.iter().all(|channel| *channel >= 0xe0) && colour.iter().max().unwrap() - colour.iter().min().unwrap() <= 0x10).map(|(_, count)| count).sum();
+        bare as f64 / total.max(1) as f64
+    };
+    let (plain_bare, overview_bare) = (bare_share(&plain_colours), bare_share(&overview_colours));
+    assert!(plain_bare > 0.3, "without the overview much land is bare: {plain_bare:.2} of it");
+    assert!(overview_bare < 0.05, "the biomes cover the land: {overview_bare:.2} of it is bare");
+    let differing = plain_pixels.as_chunks::<4>().0.iter().zip(overview_pixels.as_chunks::<4>().0).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > 8)).count();
+    assert!(differing as f64 > 0.2 * (1080.0 * 1920.0), "the overview changes much of the planet: {differing} pixels");
+
+    // The credit: below zoom 8 with the overview, never without.
+    assert_eq!(overview.visible_credits(), ["© OpenStreetMap", map_render::OVERVIEW_CREDIT]);
+    assert_eq!(plain.visible_credits(), ["© OpenStreetMap"]);
+    overview.set_camera_position(8.0, 20.0, 8.5, 0.0, 0.0).expect("nearer");
+    assert_eq!(overview.visible_credits(), ["© OpenStreetMap"]);
 }

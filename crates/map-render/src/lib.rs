@@ -19,4 +19,4 @@ pub mod render_layer;
 mod tile_grid;
 pub mod tiles;
 
-pub use engine::{EngineError, FrameStats, MapEngine, TileArchiveLocation, TileSettings};
+pub use engine::{EngineError, FrameStats, MapEngine, OVERVIEW_CREDIT, OverviewSettings, TileArchiveLocation, TileSettings};

@@ -127,6 +127,37 @@ impl ByteRanges for FileRanges {
     }
 }
 
+/// An archive held in memory: one a host ships with the map, as the
+/// overview of the globe (`map_assets::OVERVIEW`), handed over as bytes.
+pub struct MemoryRanges {
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+}
+
+impl MemoryRanges {
+    /// The archive `bytes`, told apart from others by `name`.
+    pub fn new(name: impl Into<String>, bytes: std::sync::Arc<[u8]>) -> MemoryRanges {
+        MemoryRanges { name: name.into(), bytes }
+    }
+}
+
+impl ByteRanges for MemoryRanges {
+    fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>, ArchiveError> {
+        let size = self.bytes.len() as u64;
+        let start = offset.min(size) as usize;
+        let end = offset.saturating_add(length).min(size) as usize;
+        Ok(self.bytes[start..end].to_vec())
+    }
+
+    fn identity(&self) -> String {
+        format!("memory:{}", self.name)
+    }
+
+    fn version(&self) -> String {
+        self.bytes.len().to_string()
+    }
+}
+
 /// Inflates a gzip body, or hands back one that is not gzipped.
 pub fn inflate(bytes: Vec<u8>) -> Result<Vec<u8>, ArchiveError> {
     if !bytes.starts_with(&[0x1f, 0x8b]) {

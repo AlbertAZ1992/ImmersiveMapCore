@@ -24,3 +24,6 @@ log = "0.4"
 # The shaders' check reads their stages with the naga wgpu builds them with.
 naga = { version = "30", features = ["wgsl-in"] }
 pollster = "0.4"
+# The overview archive the tests lay into the fixtures' tiles, and the tiles' layers read back.
+map-assets = { path = "../map-assets" }
+mvt = { workspace = true }

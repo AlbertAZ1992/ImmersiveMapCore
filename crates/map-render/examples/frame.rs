@@ -7,6 +7,7 @@
 //!   cargo run --example frame -- ARCHIVE LATITUDE LONGITUDE ZOOM [BEARING PITCH] OUT.ppm
 //!
 //! ARCHIVE is a .pmtiles file or an http(s) URL; bearing and pitch are degrees.
+//! The overview of the globe (`map_assets::OVERVIEW`) is laid in, as a host ships it.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ fn main() {
     let (bearing, pitch) = if args.len() == 7 { (number(4).to_radians(), number(5).to_radians()) } else { (0.0, 0.0) };
     let archive = if args[0].starts_with("http") { TileArchiveLocation::Url(args[0].clone()) } else { TileArchiveLocation::File(args[0].clone().into()) };
     let (width, height) = (1080, 1920);
-    let mut engine = pollster::block_on(MapEngine::offscreen(width, height, &TileSettings { archive, cache_dir: None, loader_threads: None })).expect("an engine");
+    let mut engine = pollster::block_on(MapEngine::offscreen(width, height, &TileSettings { archive, cache_dir: None, loader_threads: None, ..TileSettings::hosted(None) }.with_overview(std::sync::Arc::from(map_assets::OVERVIEW.bytes)))).expect("an engine");
     engine.set_camera_position(number(1), number(2), number(3), bearing, pitch).expect("a camera");
     let started = Instant::now();
     loop {

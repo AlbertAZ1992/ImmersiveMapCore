@@ -14,6 +14,11 @@
 //! in, so the render thread can tell a tile of the old style from one of
 //! the new. The bytes come from the same cache and archive whatever the
 //! style: only the parse is done again.
+//!
+//! The overview of the globe, when the host ships one, is laid into the
+//! tiles of the zooms it covers as they are read (`lay_overview`, the web's
+//! `OverviewTileSource`): after the disk cache, which keeps the map's tiles
+//! as the archive served them, so a new overview needs no new cache.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -82,6 +87,10 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     archive: Archive,
+    /// The overview laid into the tiles of its zooms (`TileSettings::overview_archive`).
+    overview: Option<Archive>,
+    /// Whether an unreadable overview was logged: once, then the map draws without it.
+    overview_warned: std::sync::Once,
     cache: Option<DiskCache>,
     /// Whether the cache was checked against the archive's version, once its header was read.
     cache_checked: std::sync::Once,
@@ -132,10 +141,38 @@ fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
             Err(error) => return Outcome::Failed(error),
         },
     };
+    let mvt = lay_overview(shared, z, x, y, mvt);
     match parser.parse(tile_parse::tile::Tile { x: tile.x, y: tile.y, z: tile.z }, &mvt) {
         Ok(prepared) => Outcome::Ready(Box::new(Prepared { arena: prepared.arena, meta: prepared.meta })),
         Err(error) => Outcome::Failed(ArchiveError::Unreadable(format!("{error:?}"))),
     }
+}
+
+/// The map tile with the overview's layers laid in, when the overview has
+/// the tile: the two messages one after the other, which is one tile with
+/// both tiles' layers, since an MVT tile is a run of `layer` fields. The
+/// map tile alone past the overview's zooms (its archive has none there),
+/// where it carries no tile (open ocean), and when it cannot be read,
+/// which is logged once. Nothing here knows what a layer means: the style
+/// reads them by name.
+fn lay_overview(shared: &Shared, z: u8, x: u32, y: u32, mvt: Vec<u8>) -> Vec<u8> {
+    let Some(overview) = &shared.overview else {
+        return mvt;
+    };
+    match overview.tile(z, x, y) {
+        Ok(Some(bytes)) => merge_tiles(mvt, &bytes),
+        Ok(None) => mvt,
+        Err(error) => {
+            shared.overview_warned.call_once(|| log::warn!("the overview archive cannot be read ({error}): the overview zooms draw the tiles' own land cover"));
+            mvt
+        }
+    }
+}
+
+/// Two MVT tiles as one: `map`'s bytes, then `overview`'s.
+pub fn merge_tiles(mut map: Vec<u8>, overview: &[u8]) -> Vec<u8> {
+    map.extend_from_slice(overview);
+    map
 }
 
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
@@ -173,12 +210,15 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 }
 
 impl TileLoader {
-    /// A loader over an archive, with a disk cache when there is one, on `threads` threads, parsing in `style`.
-    pub fn new(archive: Archive, cache: Option<DiskCache>, threads: usize, style: TileStyle) -> TileLoader {
+    /// A loader over an archive, with the overview laid in and a disk cache
+    /// when there are, on `threads` threads, parsing in `style`.
+    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, style: TileStyle) -> TileLoader {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
             wake: Condvar::new(),
             archive,
+            overview,
+            overview_warned: std::sync::Once::new(),
             cache,
             cache_checked: std::sync::Once::new(),
             style: Mutex::new((0, style)),
