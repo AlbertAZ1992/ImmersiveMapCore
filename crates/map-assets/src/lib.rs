@@ -3,8 +3,10 @@
 
 //! The files the map's ports read that are not code, one copy each, as the
 //! shaders are in `map-shaders`: whatever more than one port reads lives
-//! here. So far the overview archive of the globe ([`OVERVIEW`]); the
-//! labels' font atlases join at the labels step.
+//! here: the overview archive of the globe ([`OVERVIEW`]), and the images
+//! the labels are drawn from ([`TEXT_ATLAS`] and [`THIN_TEXT_ATLAS`] with
+//! their metrics, [`POI_SPRITES`] with its layout). Where the files live,
+//! their bake lives too: `overview/bake`, `labels/bake`.
 //!
 //! The renderers do not depend on this crate: a host hands them the bytes
 //! (the native renderer's `TileSettings::overview_archive`), so no library
@@ -38,5 +40,30 @@ pub static OVERVIEW: Asset = Asset { name: "overview.pmtiles", bytes: include_by
 /// map draws them (the web's `overviewCreditText`).
 pub const OVERVIEW_CREDIT: &str = "Biomes © RESOLVE, CC BY 4.0";
 
+/// The bold text atlas: Noto Sans Bold as a 2048×2048 MTSDF, lossless
+/// WebP, every channel a distance, its glyph metrics
+/// [`TEXT_ATLAS_METRICS`]. Baked by `labels/bake/bake_text_atlases.sh`
+/// (`labels/README.md`).
+pub static TEXT_ATLAS: Asset = Asset { name: "atlas.webp", bytes: include_bytes!("../labels/atlas.webp") };
+
+/// The bold atlas's glyph metrics, as msdf-atlas-gen writes them, JSON.
+/// `text-layout` bundles them by path, so it embeds no image.
+pub static TEXT_ATLAS_METRICS: Asset = Asset { name: "atlas.json", bytes: include_bytes!("../labels/atlas.json") };
+
+/// The thin text atlas: Noto Sans Regular, as [`TEXT_ATLAS`], its glyph
+/// metrics [`THIN_TEXT_ATLAS_METRICS`].
+pub static THIN_TEXT_ATLAS: Asset = Asset { name: "atlas_thin.webp", bytes: include_bytes!("../labels/atlas_thin.webp") };
+
+/// The thin atlas's glyph metrics, as [`TEXT_ATLAS_METRICS`].
+pub static THIN_TEXT_ATLAS_METRICS: Asset = Asset { name: "atlas_thin.json", bytes: include_bytes!("../labels/atlas_thin.json") };
+
+/// The POI icons: 5×5 cells of 128 texels in a 640×640 lossless WebP,
+/// white with the coverage in straight alpha, rasterised from Maki (CC0)
+/// by `labels/bake/bake_poi_sprites.mjs`.
+pub static POI_SPRITES: Asset = Asset { name: "poi_sprites.webp", bytes: include_bytes!("../labels/poi_sprites.webp") };
+
+/// The layout of [`POI_SPRITES`] and the Maki icon in each cell, as JSON.
+pub static POI_SPRITES_LAYOUT: Asset = Asset { name: "poi_sprites.json", bytes: include_bytes!("../labels/poi_sprites.json") };
+
 /// Every asset, the list a port's sync writes.
-pub static ASSETS: &[Asset] = &[OVERVIEW];
+pub static ASSETS: &[Asset] = &[OVERVIEW, TEXT_ATLAS, TEXT_ATLAS_METRICS, THIN_TEXT_ATLAS, THIN_TEXT_ATLAS_METRICS, POI_SPRITES, POI_SPRITES_LAYOUT];

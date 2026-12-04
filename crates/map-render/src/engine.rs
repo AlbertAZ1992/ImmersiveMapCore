@@ -44,6 +44,7 @@ use crate::gpu::GpuContext;
 use crate::render_layer::{RenderPassAvailability, RenderSurfaceMode};
 use crate::ground_fog::{self, GroundFogInput};
 use crate::horizon::HorizonSubsystem;
+use crate::labels::atlases::{LabelAtlases, LabelImages};
 use crate::scene::{FogSettings, SceneSettings, frame_clear_color};
 use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
@@ -111,6 +112,10 @@ pub struct TileSettings {
     /// then draw the tiles' own land cover, with no credit for it.
     pub overview_archive: Option<std::sync::Arc<[u8]>>,
     pub overview: OverviewSettings,
+    /// The label images the host ships (`map_assets::TEXT_ATLAS`,
+    /// `THIN_TEXT_ATLAS`, `POI_SPRITES`), or `None` for a map without
+    /// labels: with them the tiles lay their labels out.
+    pub label_images: Option<LabelImages>,
     /// The tile source's credit, which the badge shows with the overview's
     /// (`MapEngine::attribution`).
     pub attribution: Attribution,
@@ -125,6 +130,7 @@ impl std::fmt::Debug for TileSettings {
             .field("loader_threads", &self.loader_threads)
             .field("overview_archive", &self.overview_archive.as_ref().map(|bytes| format!("{} bytes", bytes.len())))
             .field("overview", &self.overview)
+            .field("label_images", &self.label_images)
             .field("attribution", &self.attribution)
             .finish()
     }
@@ -133,12 +139,18 @@ impl std::fmt::Debug for TileSettings {
 impl TileSettings {
     /// The hosted archive, its tiles kept under `cache_dir`, with no overview.
     pub fn hosted(cache_dir: Option<std::path::PathBuf>) -> TileSettings {
-        TileSettings { archive: TileArchiveLocation::Url(HOSTED_TILE_ARCHIVE.to_owned()), cache_dir, loader_threads: None, overview_archive: None, overview: OverviewSettings::default(), attribution: hosted_attribution() }
+        TileSettings { archive: TileArchiveLocation::Url(HOSTED_TILE_ARCHIVE.to_owned()), cache_dir, loader_threads: None, overview_archive: None, overview: OverviewSettings::default(), label_images: None, attribution: hosted_attribution() }
     }
 
     /// The same tiles with the overview the host ships laid in.
     pub fn with_overview(mut self, archive: std::sync::Arc<[u8]>) -> TileSettings {
         self.overview_archive = Some(archive);
+        self
+    }
+
+    /// The same tiles with their labels, drawn from the images the host ships.
+    pub fn with_labels(mut self, images: LabelImages) -> TileSettings {
+        self.label_images = Some(images);
         self
     }
 
@@ -158,7 +170,8 @@ impl TileSettings {
         self.attribution.appending(AttributionCredit::in_zooms(OVERVIEW_CREDIT, 0.0..self.overview.credit_maximum_zoom))
     }
 
-    fn loader(&self) -> TileLoader {
+    /// The tiles' loader, the labels laid out when `labels` says.
+    fn loader(&self, labels: bool) -> TileLoader {
         let ranges: Box<dyn ByteRanges> = match &self.archive {
             TileArchiveLocation::Url(url) => Box::new(HttpRanges::new(url.clone())),
             TileArchiveLocation::File(path) => Box::new(FileRanges::new(path.clone())),
@@ -167,7 +180,7 @@ impl TileSettings {
         // Named by the archive's identity alone: made without the network, read offline.
         let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &archive.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
         let overview = self.overview_archive.as_ref().filter(|_| self.overview.is_enabled).map(|bytes| Archive::new(Box::new(MemoryRanges::new("overview", bytes.clone()))));
-        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day)
+        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day, labels)
     }
 }
 /// The style's map colour (`BaseColors::map`, the land's): what shows
@@ -236,6 +249,8 @@ pub struct MapEngine {
     target: Target,
     frame_engine: FrameEngine,
     flat_tiles: FlatTilesSubsystem,
+    /// The label images on the GPU, when the host shipped them and they decoded.
+    label_atlases: Option<LabelAtlases>,
     style: TileStyle,
     tile_grid: TileGridSubsystem,
     show_tile_grid: bool,
@@ -352,7 +367,9 @@ impl MapEngine {
     fn new(gpu: GpuContext, target: Target, format: wgpu::TextureFormat, width: u32, height: u32, pixels_per_point: f64, tiles: &TileSettings) -> MapEngine {
         let formats = FrameFormats { color: format, world_depth_stencil: gpu.capabilities.depth_stencil_format(), overlay_depth: wgpu::TextureFormat::Depth32Float };
         let tile_grid = TileGridSubsystem::new(&gpu.device, formats);
-        let flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(), gpu.capabilities.clip_distances);
+        // Images that do not decode leave the map without labels, rather than without a map.
+        let label_atlases = tiles.label_images.as_ref().and_then(|images| LabelAtlases::new(&gpu.device, &gpu.queue, images).map_err(|why| log::warn!("no labels: {why}")).ok());
+        let flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(label_atlases.is_some()), gpu.capabilities.clip_distances);
         let scene = SceneSettings::default();
         let starfield = StarfieldSubsystem::new(&gpu.device, formats, &scene);
         let map_color = map_color(TileStyle::Day);
@@ -360,7 +377,13 @@ impl MapEngine {
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default())), attribution: tiles.resolved_attribution() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, label_atlases, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default())), attribution: tiles.resolved_attribution() }
+    }
+
+    /// Whether the map has its labels: the host shipped their images and
+    /// they decoded, so the tiles lay their labels out.
+    pub fn has_labels(&self) -> bool {
+        self.label_atlases.is_some()
     }
 
     /// The credits of the map's data, each with the zooms it is shown at.

@@ -3,10 +3,12 @@ name = "map-assets"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
-description = "The files the map's ports read that are not code, the one copy each: the overview archive of the globe. The renderers take them from their hosts; the tools that write them into a port (the web's sync, Android's build) read them from here."
+description = "The files the map's ports read that are not code, the one copy each: the overview archive of the globe, the label atlases and the POI sprites. The renderers take them from their hosts; the tools that write them into a port (the web's sync, Android's build) read them from here."
 
 [dependencies]
 
 [dev-dependencies]
-# The archive's check against the digest its README records.
+# The files' checks against the digests their READMEs record, the label
+# images' decoded pixels among them.
 sha2 = "0.10"
+image-webp = "0.2"

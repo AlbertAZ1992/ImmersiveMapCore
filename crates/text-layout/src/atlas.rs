@@ -3,7 +3,7 @@
 
 //! The metrics of a label atlas (the Swift `AtlasData`, `AtlasInfo`,
 //! `Metrics`, `Glyph` and `Bounds`), as msdf-atlas-gen writes them beside
-//! the atlas image (`packages/immersive-map/assets/atlas*.json`).
+//! the atlas image (`map-assets`' `labels/atlas*.json`).
 
 use serde::Deserialize;
 

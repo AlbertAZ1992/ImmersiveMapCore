@@ -14,10 +14,14 @@ map-style = { path = "../map-style" }
 map-shaders = { path = "../map-shaders" }
 pmtiles = { path = "../pmtiles" }
 tile-parse = { path = "../tile-parse" }
+# The glyphs the label atlases carry, which the parse lays labels out in.
+text-layout = { path = "../text-layout" }
 # The tiles' gzip, and their archive read over HTTP range requests.
 flate2 = "1.1"
 ureq = "3"
 wgpu = "30"
+# The label images, lossless WebP.
+image-webp = "0.2"
 log = "0.4"
 
 [dev-dependencies]

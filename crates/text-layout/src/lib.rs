@@ -7,10 +7,13 @@
 //! and tracking. No schema-specific name or language rules, no label
 //! placement, no GPU.
 //!
-//! The atlases are the package's own (`packages/immersive-map/assets/atlas.json`
-//! and `atlas_thin.json`), bundled into the crate the way the Swift engine
-//! bundles them as resources of `TextRenderer`: the same file a page draws
-//! the glyphs from is the one the tiles are laid out with.
+//! The atlases' metrics are `map-assets`' (`labels/atlas.json` and
+//! `atlas_thin.json`, beside the images the same bake makes), bundled into
+//! the crate the way the Swift engine bundles them as resources of
+//! `TextRenderer`: the same file a renderer draws the glyphs from is the
+//! one the tiles are laid out with. They are read by path rather than
+//! through a dependency on `map-assets`, so the crate embeds the metrics
+//! alone, never the images.
 
 pub mod atlas;
 pub mod layout;
@@ -27,8 +30,8 @@ pub use layout::{LabelLayoutRequest, LabelTextAlignment, LabelVertex, LabelWrapO
 /// 7: glyph quads are baked in layout points rather than device pixels.
 pub const PREPARED_TILE_TEXT_REVISION: u32 = 7;
 
-const BOLD_ATLAS_JSON: &str = include_str!("../assets/atlas.json");
-const THIN_ATLAS_JSON: &str = include_str!("../assets/atlas_thin.json");
+const BOLD_ATLAS_JSON: &str = include_str!("../../map-assets/labels/atlas.json");
+const THIN_ATLAS_JSON: &str = include_str!("../../map-assets/labels/atlas_thin.json");
 
 /// The layout over the package's atlases, read once per process.
 pub fn bundled() -> Arc<TextLayout> {

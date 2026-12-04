@@ -19,6 +19,10 @@
 //! tiles of the zooms it covers as they are read (`lay_overview`, the web's
 //! `OverviewTileSource`): after the disk cache, which keeps the map's tiles
 //! as the archive served them, so a new overview needs no new cache.
+//!
+//! With labels on, the parse lays each tile's labels out into its arena
+//! (`tile_parse::prepared_labels`), the text the atlases can draw, as the
+//! web's worker does.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -96,6 +100,8 @@ struct Shared {
     cache_checked: std::sync::Once,
     /// The style the workers parse in, with its revision, bumped at each change.
     style: Mutex<(u64, TileStyle)>,
+    /// Whether the parse lays the labels out.
+    labels: bool,
     /// Tiles sent and not taken by `landed` yet: counted before a worker
     /// lets go of its tile, so `is_busy` never misses one in between.
     unclaimed: AtomicUsize,
@@ -108,16 +114,17 @@ pub struct TileLoader {
 }
 
 /// The parser a worker parses with: the built-in style in `style`'s
-/// palette, without the labels and the relief, which this port does not
-/// draw yet.
-fn parser(style: TileStyle) -> TileMvtParser {
+/// palette, with the labels the atlases carry the glyphs of when `labels`
+/// says, without the relief, which this port does not draw yet.
+fn parser(style: TileStyle, labels: bool) -> TileMvtParser {
     let style = match style {
         TileStyle::Day => ProtomapsBasemapMapStyle::default(),
         TileStyle::Night => ProtomapsBasemapMapStyle::night(),
     };
     let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
-    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(Vec::new()), &LabelLanguage::default(), LabelFallbackPolicy::default());
-    TileMvtParser::new(runtime, decisions, TileParseOptions::basic(false, 14))
+    let glyphs = if labels { text_layout::bundled().code_points() } else { Vec::new() };
+    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(glyphs), &LabelLanguage::default(), LabelFallbackPolicy::default());
+    TileMvtParser::new(runtime, decisions, TileParseOptions::basic(labels, 14))
 }
 
 fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
@@ -177,7 +184,7 @@ pub fn merge_tiles(mut map: Vec<u8>, overview: &[u8]) -> Vec<u8> {
 
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
     let (mut revision, style) = *shared.style.lock().expect("not poisoned");
-    let mut parser = parser(style);
+    let mut parser = parser(style, shared.labels);
     loop {
         let tile = {
             let mut queue = shared.queue.lock().expect("not poisoned");
@@ -196,7 +203,7 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
         let (current, style) = *shared.style.lock().expect("not poisoned");
         if current != revision {
             revision = current;
-            parser = self::parser(style);
+            parser = self::parser(style, shared.labels);
         }
         let started = std::time::Instant::now();
         let outcome = load(&shared, &parser, tile);
@@ -211,8 +218,9 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 
 impl TileLoader {
     /// A loader over an archive, with the overview laid in and a disk cache
-    /// when there are, on `threads` threads, parsing in `style`.
-    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, style: TileStyle) -> TileLoader {
+    /// when there are, on `threads` threads, parsing in `style`, the
+    /// labels laid out when `labels` says.
+    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, style: TileStyle, labels: bool) -> TileLoader {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
             wake: Condvar::new(),
@@ -222,6 +230,7 @@ impl TileLoader {
             cache,
             cache_checked: std::sync::Once::new(),
             style: Mutex::new((0, style)),
+            labels,
             unclaimed: AtomicUsize::new(0),
         });
         let (sender, landed) = channel();

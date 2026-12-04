@@ -223,6 +223,8 @@ pub struct TileStats {
     /// The targets of the far rings, which the web draws as textures (`raster_size`); dropped ones included.
     pub far_targets: usize,
     pub draws: usize,
+    /// The labels of the resident tiles: the screen labels' placement records, the road names and the names painted on the map.
+    pub labels: usize,
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
     pub landed: usize,
     pub slowest_load: f64,
@@ -536,7 +538,7 @@ impl FlatTilesSubsystem {
                 continue;
             }
             match landed.outcome {
-                Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &prepared.arena, &prepared.meta) {
+                Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &prepared.arena, prepared.meta) {
                     Ok(gpu) => {
                         self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale });
                         self.failed.remove(&tile_key);
@@ -596,6 +598,7 @@ impl FlatTilesSubsystem {
         self.stats.resident = self.resident.len();
         self.stats.resident_bytes = total;
         self.stats.stale = self.resident.values().filter(|resident| resident.stale).count();
+        self.stats.labels = self.resident.values().filter_map(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.text.placement_inputs.len() + gpu.labels.road.path_labels.len() + gpu.labels.surface.len()).sum();
     }
 
     /// One draw record (`writeDraw`): the tile's model matrix, its depth band, its alpha and its dash scale.

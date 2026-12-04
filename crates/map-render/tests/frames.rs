@@ -616,3 +616,42 @@ fn the_air_wraps_the_globe_and_lies_over_the_tilted_plane() {
     let (fogless, without) = (time(&mut airy), time(&mut airless_engine));
     eprintln!("air frame: {with:.1} ms with the air, {fogless:.1} ms without the ground fog, {without:.1} ms without, tilted at zoom 13, read back included");
 }
+
+/// The label images as a host ships them, from the core's assets.
+fn label_images() -> map_render::labels::atlases::LabelImages {
+    map_render::labels::atlases::LabelImages {
+        text_atlas: std::sync::Arc::from(map_assets::TEXT_ATLAS.bytes),
+        thin_text_atlas: std::sync::Arc::from(map_assets::THIN_TEXT_ATLAS.bytes),
+        poi_sprites: std::sync::Arc::from(map_assets::POI_SPRITES.bytes),
+    }
+}
+
+#[test]
+fn the_tiles_lay_their_labels_out_when_the_host_ships_the_images() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut without) = engine() else { return };
+    let Some(mut with) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    assert!(!without.has_labels() && with.has_labels());
+    for engine in [&mut without, &mut with] {
+        engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
+    }
+    let (bare, labelled) = (frame_with_tiles(&mut without).tile_stats, frame_with_tiles(&mut with).tile_stats);
+    assert_eq!(bare.labels, 0, "{bare:?}");
+    assert!(labelled.labels > 0, "central Moscow has names: {labelled:?}");
+    // The labels add to the tiles, and draw nothing yet: the same draws.
+    assert!(labelled.resident_bytes > bare.resident_bytes, "{bare:?} {labelled:?}");
+    assert_eq!(labelled.draws, bare.draws);
+    eprintln!("labels: {} in {} tiles, {} bytes against {}", labelled.labels, labelled.resident, labelled.resident_bytes, bare.resident_bytes);
+}
+
+#[test]
+fn images_that_do_not_decode_leave_the_map_without_labels() {
+    let junk: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"not an image"[..]);
+    let images = map_render::labels::atlases::LabelImages { text_atlas: junk.clone(), ..label_images() };
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(images)) else { return };
+    assert!(!engine.has_labels());
+    validated_frame(&mut engine);
+}

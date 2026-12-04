@@ -7,6 +7,7 @@
 //! buffer, and the views the drawers read: the ground, the road buckets and
 //! the bridge overlay, each with its style tables bound as storage.
 
+use tile_parse::prepared_labels::TileLabelsMeta;
 use tile_parse::unification::{ARENA_SPAN_ALIGNMENT, ArenaSpan, GroundStyleRun, RUN_FLATTENED, TileArenaMeta};
 use wgpu::util::DeviceExt;
 
@@ -99,6 +100,8 @@ pub struct GpuTile {
     /// The road buckets in the arena's order: structure by structure, role by role.
     pub roads: Vec<GpuGeometryLayer>,
     pub bridge_overlay: GpuGeometryLayer,
+    /// The labels' records and run styles; their vertices are in the arena's label slots.
+    pub labels: TileLabelsMeta,
 }
 
 impl GpuTile {
@@ -140,7 +143,7 @@ pub struct ArenaMismatch(pub String);
 
 /// Uploads a prepared tile and makes its layers' views. Fails when the
 /// spans do not fit the arena: the tile is then taken as unreadable.
-pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLayout, arena: &[u8], meta: &TileArenaMeta) -> Result<GpuTile, ArenaMismatch> {
+pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLayout, arena: &[u8], meta: TileArenaMeta) -> Result<GpuTile, ArenaMismatch> {
     if meta.spans.len() < GEOMETRY_LAYERS * SPANS_PER_LAYER {
         return Err(ArenaMismatch(format!("{} spans, fewer than the geometry layers' {}", meta.spans.len(), GEOMETRY_LAYERS * SPANS_PER_LAYER)));
     }
@@ -191,5 +194,5 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     let bridge_overlay = layers.pop().expect("the bridge overlay");
     let roads = layers.split_off(1);
     let ground = layers.pop().expect("the ground");
-    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay })
+    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, labels: meta.labels })
 }

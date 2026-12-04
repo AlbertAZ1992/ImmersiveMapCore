@@ -1,0 +1,10 @@
+{
+  "name": "immersivemap-label-bake",
+  "private": true,
+  "description": "The POI sprites' bake (bake_poi_sprites.mjs): it drives Chrome through playwright-core.",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}
