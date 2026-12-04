@@ -1,15 +1,23 @@
 # The overview archive
 
-`overview.pmtiles` is the overview of the globe the renderers lay into the map's tiles at tile zooms 0 to 7. It is a copy: its source is the bake in the Swift repository, [artembobkin/ImmersiveMap](https://github.com/artembobkin/ImmersiveMap), `Tools/Overview/bake_overview.sh` (mapshaper and tippecanoe over the RESOLVE and Natural Earth files). A change to the archive starts there: bake it, commit it in the Swift repository, then copy it here and update this file's digest and commit.
+`overview.pmtiles` is the overview of the globe the renderers lay into the map's tiles at tile zooms 0 to 7. This is its source: `bake/bake_overview.sh` bakes it (mapshaper and tippecanoe over the RESOLVE and Natural Earth files, with the Python steps beside it), and every port reads this copy. A change to the archive starts here: bake it, commit it with this file's new size and digest, and the ports follow. The web and Android take the file from their pin of this repository. The Swift repository, [artembobkin/ImmersiveMap](https://github.com/artembobkin/ImmersiveMap), keeps a copy, since SwiftPM takes a package's resources from the package alone, and a test there (`OverviewTileSourceTests`) holds the size and the digest below, so the copy and those two values change together.
 
 | | |
 | --- | --- |
-| Baked by | `Tools/Overview/bake_overview.sh` at [`62acae78`](https://github.com/artembobkin/ImmersiveMap/commit/62acae78c1c45ca1f4247697a90ca4e21edd36fc) |
+| Baked by | `bake/bake_overview.sh`. This file was baked by the same script while it lived in the Swift repository, `Tools/Overview/bake_overview.sh` at [`62acae78`](https://github.com/artembobkin/ImmersiveMap/commit/62acae78c1c45ca1f4247697a90ca4e21edd36fc) |
 | The Swift copy | `Sources/ImmersiveMap/Tile/Overview/Resources/overview.pmtiles` |
 | Size | 5,554,160 bytes |
 | SHA-256 | `14ee3851c8e13700402f51e01ea276ab0a1871e34795e9c4c1cd5706aa9d54b2` |
 
 The crate's tests check the file against this digest.
+
+## Baking it
+
+```sh
+crates/map-assets/overview/bake/bake_overview.sh <work dir> crates/map-assets/overview/overview.pmtiles
+```
+
+It needs mapshaper (npm, with `mapshaper-xl`), tippecanoe, python3 with shapely, curl and unzip. It downloads about 250 MB of sources into the work directory and takes a few minutes.
 
 ## What it holds
 

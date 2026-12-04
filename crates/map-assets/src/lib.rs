@@ -30,8 +30,8 @@ pub struct Asset {
 /// `OverviewTileSource`). Three layers: `biome` (the fourteen biomes of
 /// RESOLVE Ecoregions 2017, CC BY 4.0, fitted to the Natural Earth coast),
 /// `lake` (the Natural Earth 1:110m lakes, zoom 0) and `road` (the Natural
-/// Earth 1:10m roads, zooms 2 to 5). Baked by the Swift repository's
-/// `Tools/Overview/bake_overview.sh` (`overview/README.md`).
+/// Earth 1:10m roads, zooms 2 to 5). Baked by
+/// `overview/bake/bake_overview.sh` (`overview/README.md`).
 pub static OVERVIEW: Asset = Asset { name: "overview.pmtiles", bytes: include_bytes!("../overview/overview.pmtiles") };
 
 /// The credit the overview's biomes ask for (CC BY 4.0), shown while the
