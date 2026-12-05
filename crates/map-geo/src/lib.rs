@@ -11,7 +11,9 @@
 //! - the flat render world: y up, `render_map_size` units across, centred
 //!   on the point the camera looks at (`FlatRenderState`);
 //! - the globe's render world: the sphere touches the origin at its front
-//!   point, and the pan turns it under the camera (`GlobeUniform`).
+//!   point, and the pan turns it under the camera (`GlobeUniform`);
+//! - the unroll between the two, where a point of the sphere stands on its
+//!   way to the plane (`unroll`, the CPU mirror of the globe shader's).
 
 // The clamps and the guards keep the forms of the engine this is ported from,
 // which pass NaN through or reject it where `clamp` would panic.
@@ -20,6 +22,7 @@
 pub mod frustum;
 pub mod matrix;
 pub mod projection;
+pub mod unroll;
 
 /// The pan and the size of the flat render world.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -7,3 +7,11 @@
 //! images (`TileSettings::with_labels`).
 
 pub mod atlases;
+pub mod cache;
+pub mod prepare;
+pub mod projection;
+pub mod rank;
+pub mod screen;
+pub mod tile_labels;
+pub mod visibility;
+pub mod working_set;

@@ -7,7 +7,7 @@
 //! buffer, and the views the drawers read: the ground, the road buckets and
 //! the bridge overlay, each with its style tables bound as storage.
 
-use tile_parse::prepared_labels::TileLabelsMeta;
+use crate::labels::tile_labels::{LabelRuns, TileLabels};
 use tile_parse::unification::{ARENA_SPAN_ALIGNMENT, ArenaSpan, GroundStyleRun, RUN_FLATTENED, TileArenaMeta};
 use wgpu::util::DeviceExt;
 
@@ -100,8 +100,8 @@ pub struct GpuTile {
     /// The road buckets in the arena's order: structure by structure, role by role.
     pub roads: Vec<GpuGeometryLayer>,
     pub bridge_overlay: GpuGeometryLayer,
-    /// The labels' records and run styles; their vertices are in the arena's label slots.
-    pub labels: TileLabelsMeta,
+    /// The tile's labels: their records, run styles and runs in the arena.
+    pub labels: std::sync::Arc<TileLabels>,
 }
 
 impl GpuTile {
@@ -155,6 +155,8 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     // The buffer's size is a multiple of 4, as a buffer mapped at creation must be.
     let mut contents = arena.to_vec();
     contents.resize(arena.len().div_ceil(4).max(4) * 4, 0);
+    // The label slots follow the geometry layers, the buildings' three spans and the trees'.
+    let label_runs = LabelRuns::read(&meta.spans, GEOMETRY_LAYERS * SPANS_PER_LAYER + 4, &meta.text_run_counts, &meta.labels.text).map_err(ArenaMismatch)?;
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("tile arena"), contents: &contents, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE });
     let mut road_index = 0;
     let mut layers: Vec<GpuGeometryLayer> = (0..GEOMETRY_LAYERS)
@@ -194,5 +196,6 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     let bridge_overlay = layers.pop().expect("the bridge overlay");
     let roads = layers.split_off(1);
     let ground = layers.pop().expect("the ground");
-    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, labels: meta.labels })
+    let labels = TileLabels::new(buffer.clone(), meta.labels, label_runs);
+    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, labels })
 }

@@ -127,6 +127,15 @@ fn parser(style: TileStyle, labels: bool) -> TileMvtParser {
     TileMvtParser::new(runtime, decisions, TileParseOptions::basic(labels, 14))
 }
 
+/// The style's label opacity by zoom, which the label drawers read at frame time.
+pub fn label_opacity(style: TileStyle) -> map_style::style::LabelOpacity {
+    let style = match style {
+        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
+        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
+    };
+    style.theme.label_opacity
+}
+
 fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
     let (Ok(z), Ok(x), Ok(y)) = (u8::try_from(tile.z), u32::try_from(tile.x), u32::try_from(tile.y)) else {
         return Outcome::Missing;

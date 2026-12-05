@@ -56,6 +56,8 @@ use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLay
 use super::loader::{Outcome, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
+use crate::labels::cache::label_sources;
+use crate::labels::screen::SharedLabelSources;
 use crate::render_layer::RenderLayer;
 
 /// The rank-depth constants (`GlobeSurfaceDepthRank`, `RoadRankDepth`).
@@ -234,6 +236,8 @@ pub struct TileStats {
 
 pub struct FlatTilesSubsystem {
     device: wgpu::Device,
+    /// Where the frame's label sources go for the labels, when the map draws them.
+    label_sources: Option<SharedLabelSources>,
     pipelines: FlatTilePipelines,
     loader: TileLoader,
     resident: HashMap<TileKey, Resident>,
@@ -378,6 +382,11 @@ fn visible_run_spans(layer: &GpuGeometryLayer, camera_zoom: f32, filter: impl Fn
 }
 
 impl FlatTilesSubsystem {
+    /// Hands the frame's label sources to the labels through `sources` from now on.
+    pub fn share_label_sources(&mut self, sources: SharedLabelSources) {
+        self.label_sources = Some(sources);
+    }
+
     /// The tiles of `loader`, drawn for `formats`, the globe's in the clip-distance variant `clip_distances` says the device runs.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader, clip_distances: bool) -> FlatTilesSubsystem {
         let pipelines = FlatTilePipelines::new(device, formats, clip_distances);
@@ -453,6 +462,7 @@ impl FlatTilesSubsystem {
         let draws_group = draws_group(device, &pipelines.draw_layout, &draws_buffer);
         FlatTilesSubsystem {
             device: device.clone(),
+            label_sources: None,
             pipelines,
             loader,
             resident: HashMap::new(),
@@ -598,7 +608,7 @@ impl FlatTilesSubsystem {
         self.stats.resident = self.resident.len();
         self.stats.resident_bytes = total;
         self.stats.stale = self.resident.values().filter(|resident| resident.stale).count();
-        self.stats.labels = self.resident.values().filter_map(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.text.placement_inputs.len() + gpu.labels.road.path_labels.len() + gpu.labels.surface.len()).sum();
+        self.stats.labels = self.resident.values().filter_map(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.count()).sum();
     }
 
     /// One draw record (`writeDraw`): the tile's model matrix, its depth band, its alpha and its dash scale.
@@ -1057,6 +1067,10 @@ impl RenderSubsystem for FlatTilesSubsystem {
             self.sphere_marks.clear();
             self.sphere_draws.clear();
             self.record_draws(context, &placements);
+        }
+        if let Some(shared) = &self.label_sources {
+            let sources = label_sources(&placements, |tile| self.resident.get(&key(tile)).and_then(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.clone()));
+            *shared.lock().expect("the label sources") = sources;
         }
         self.stats.placements = placements.len();
         self.stats.far_targets = far_targets;

@@ -220,7 +220,7 @@ fn frame_with_tiles(engine: &mut MapEngine) -> map_render::FrameStats {
     let started = Instant::now();
     loop {
         let stats = validated_frame(engine);
-        if !engine.is_loading() && stats.tile_stats.landed == 0 {
+        if !engine.is_loading() && !engine.is_fading() && stats.tile_stats.landed == 0 {
             return stats;
         }
         assert!(started.elapsed() < Duration::from_secs(60), "the tiles did not land in a minute: {stats:?}");
@@ -641,10 +641,60 @@ fn the_tiles_lay_their_labels_out_when_the_host_ships_the_images() {
     let (bare, labelled) = (frame_with_tiles(&mut without).tile_stats, frame_with_tiles(&mut with).tile_stats);
     assert_eq!(bare.labels, 0, "{bare:?}");
     assert!(labelled.labels > 0, "central Moscow has names: {labelled:?}");
-    // The labels add to the tiles, and draw nothing yet: the same draws.
+    // The labels add to the tiles, and draw in a pass of their own: the same tile draws.
     assert!(labelled.resident_bytes > bare.resident_bytes, "{bare:?} {labelled:?}");
     assert_eq!(labelled.draws, bare.draws);
     eprintln!("labels: {} in {} tiles, {} bytes against {}", labelled.labels, labelled.resident, labelled.resident_bytes, bare.resident_bytes);
+}
+
+#[test]
+fn the_names_of_moscow_draw_over_the_map() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut without) = engine() else { return };
+    let Some(mut with) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    for engine in [&mut without, &mut with] {
+        engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
+        starless(engine);
+    }
+    let bare = frame_with_tiles(&mut without);
+    // Settled: the tiles landed and the names faded in.
+    let labelled = frame_with_tiles(&mut with);
+    assert_eq!(bare.labels_shown, 0);
+    assert!(labelled.labels_shown > 0, "{labelled:?}");
+    assert!(labelled.labels_shown < labelled.tile_stats.labels, "the collisions keep some out: {labelled:?}");
+    let (a, b) = (without.read_pixels().expect("offscreen"), with.read_pixels().expect("offscreen"));
+    keep_frame(&a, 1080, 1920, "moscow-bare");
+    keep_frame(&b, 1080, 1920, "moscow-labels");
+    let changed = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count();
+    let share = changed as f64 / (1080.0 * 1920.0);
+    eprintln!("{} labels shown of {}, {:.2}% of the pixels changed", labelled.labels_shown, labelled.tile_stats.labels, share * 100.0);
+    // Names over a city: more than a sprinkle, far less than the map.
+    assert!(share > 0.002 && share < 0.25, "{share}");
+    // A still camera keeps its decision: the same names the next frame.
+    let again = validated_frame(&mut with);
+    assert_eq!(again.labels_shown, labelled.labels_shown);
+}
+
+#[test]
+fn the_names_stand_on_the_globe_and_through_the_unroll() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    starless(&mut engine);
+    // Over Moscow on the globe; over Vienna through the unroll, where the fixtures hold the zoom 5 tiles.
+    for (latitude, longitude, zoom, name) in [(55.75, 37.62, 2.5, "globe"), (55.75, 37.62, 4.5, "globe-near"), (48.2, 16.37, 5.5, "unroll"), (48.2, 16.37, 5.9, "unroll-late")] {
+        engine.set_camera_position(latitude, longitude, zoom, 0.0, 0.0).expect("the globe");
+        let stats = frame_with_tiles(&mut engine);
+        assert!(stats.spherical, "zoom {zoom} is the globe or its unroll: {stats:?}");
+        assert!(stats.labels_shown > 0, "zoom {zoom} names the countries and the cities: {stats:?}");
+        keep_frame(&engine.read_pixels().expect("offscreen"), 1080, 1920, &format!("labels-{name}"));
+        eprintln!("zoom {zoom}: {} labels shown", stats.labels_shown);
+    }
 }
 
 #[test]
