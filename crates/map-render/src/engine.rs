@@ -238,8 +238,10 @@ pub struct FrameStats {
     pub tile_stats: TileStats,
     /// Drawn on the globe, resting or unrolling, rather than the plane.
     pub spherical: bool,
-    /// The screen labels the frame shows, at least partly.
+    /// The screen labels the frame shows, at least partly: the base labels and the road names.
     pub labels_shown: usize,
+    /// Of `labels_shown`, the road names: one per road and anchor.
+    pub road_names_shown: usize,
 }
 
 /// Where the frames go: a window's surface, or a texture for a host with no window.
@@ -657,9 +659,9 @@ impl MapEngine {
     pub fn render(&mut self) -> Result<FrameStats, EngineError> {
         let input = ViewInput { camera_state: self.camera.camera_state(), planning_zoom: self.camera.planning_zoom(), draw_width: self.width as f64, draw_height: self.height as f64, forced_surface: None, relief_heights: None };
         let Some(view) = self.view.resolve(&self.settings, &input) else {
-            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0 });
+            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0, road_names_shown: 0 });
         };
-        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0 };
+        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0, road_names_shown: 0 };
         let (frame, texture_view) = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -703,6 +705,7 @@ impl MapEngine {
         self.frame_engine.frame(&self.gpu.device, &self.gpu.queue, &texture_view, &setup, &context, &mut subsystems);
         stats.tile_stats = self.flat_tiles.stats();
         stats.labels_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::shown_count);
+        stats.road_names_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::road_names_shown);
         if let Some(frame) = frame {
             self.gpu.queue.present(frame);
         }

@@ -10,12 +10,16 @@
 //! updated after it, decides the labels ([`BaseLabelPrepare`]) and draws
 //! every visible tile's label runs: the POIs' discs first, then the route
 //! plates over them, then every name's text over both (a sign's number is a
-//! glyph run of its own). Each draw is one instance whose record (80 bytes,
-//! `LabelDraw`) carries its style and the first label of its tile.
+//! glyph run of its own), then the road names, one draw per road tile, with
+//! the glyphs laid along their roads by the frame's road glyph records.
+//! Each draw is one instance whose record (80 bytes, `LabelDraw`) carries
+//! its style and the first label (or road glyph) of its tile.
 //!
-//! The road names (step 4c) will draw after the text; until then their
-//! glyph records and the road scene are bound empty.
+//! The road names hide behind nothing yet: the scene test against the
+//! world's depth waits for the buildings (step 5), so the road scene is
+//! bound switched off.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use map_style::style::{LabelFontWeight, LabelOpacity, LabelOpacityFrame, LabelTextStyle, RouteShieldShape};
@@ -23,7 +27,7 @@ use tile_parse::prepared_labels::RouteShieldRunStyle;
 
 use super::atlases::LabelAtlases;
 use super::cache::{LabelSource, record};
-use super::prepare::{BaseLabelPrepare, LabelBaseSettings, LabelFrameInput};
+use super::prepare::{BaseLabelPrepare, LabelBaseSettings, LabelFrameInput, ROAD_GLYPH_FLOATS};
 use super::tile_labels::{LABEL_VERTEX_BYTES, TileLabels};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
 use crate::render_layer::{RenderLayer, RenderPassAvailability};
@@ -38,8 +42,8 @@ pub const LABEL_FRAME_BYTES: u64 = 80;
 pub const LABEL_DRAW_BYTES: u64 = 80;
 /// `RoadLabelScene`: two matrices, the eye and the switch, the viewport, padded.
 pub const ROAD_LABEL_SCENE_BYTES: u64 = 160;
-/// A road glyph's record (`RoadGlyphRecord`), for the buffer bound until 4c fills it.
-const ROAD_GLYPH_RECORD_BYTES: u64 = 32;
+/// A road glyph's record (`RoadGlyphRecord`).
+const ROAD_GLYPH_RECORD_BYTES: u64 = (ROAD_GLYPH_FLOATS * 4) as u64;
 
 /// The four pipelines of `label-text.wgsl`'s screen labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,7 @@ enum Pipeline {
     Poi,
     RouteShield,
     Text,
+    RoadText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +69,25 @@ struct DrawCall {
     byte_offset: u64,
     vertex_count: u32,
     instance: u32,
+}
+
+/// The two lines of `label-text.wgsl` that read the road names' scene
+/// depth, and what they become to read it as a float texture.
+const SCENE_DEPTH_AS_FLOAT: [(&str, &str); 2] = [("var sceneDepth: texture_depth_2d;", "var sceneDepth: texture_2d<f32>;"), ("textureLoad(sceneDepth, min(pixel, size - 1u), 0);", "textureLoad(sceneDepth, min(pixel, size - 1u), 0).r;")];
+
+/// `label-text.wgsl` with the road names' scene depth read as a float
+/// texture where it can be: GLSL cannot load from a depth texture, and a
+/// depth texture binds as an unfilterable float one on every backend. The
+/// rest of the shader is the web's, unchanged. Returns the source and
+/// whether it reads the depth as a float: a shader whose lines changed is
+/// taken as it is, with its depth binding, and the road names are dropped
+/// with a warning where a backend cannot build it.
+fn label_text_source(source: &str) -> (String, bool) {
+    if SCENE_DEPTH_AS_FLOAT.iter().any(|(from, _)| source.matches(from).count() != 1) {
+        log::warn!("label-text.wgsl reads its scene depth in a new way: it is taken as it is, and the road names need a backend that loads depth textures");
+        return (source.to_string(), false);
+    }
+    (SCENE_DEPTH_AS_FLOAT.iter().fold(source.to_string(), |source, (from, to)| source.replace(from, to)), true)
 }
 
 fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -142,6 +166,8 @@ pub struct ScreenLabelSubsystem {
     prepare: BaseLabelPrepare,
     label_opacity: LabelOpacity,
     pipelines: [wgpu::RenderPipeline; 3],
+    /// `None` where the backend could not build it: the map draws no road names.
+    road_pipeline: Option<wgpu::RenderPipeline>,
     frame_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     atlas_groups: [wgpu::BindGroup; 3],
@@ -158,8 +184,9 @@ pub struct ScreenLabelSubsystem {
 
 impl ScreenLabelSubsystem {
     pub fn new(device: &wgpu::Device, formats: FrameFormats, atlases: LabelAtlases, sources: SharedLabelSources) -> ScreenLabelSubsystem {
-        let source = map_shaders::source("labels/shaders/label-text.wgsl").expect("map-shaders has the label shader");
+        let (source, depth_as_float) = label_text_source(map_shaders::source("labels/shaders/label-text.wgsl").expect("map-shaders has the label shader"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("labels"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let scene_sample_type = if depth_as_float { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth };
         let read_only = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -196,7 +223,7 @@ impl ScreenLabelSubsystem {
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    ty: wgpu::BindingType::Texture { sample_type: scene_sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                     count: None,
                 },
             ],
@@ -237,6 +264,28 @@ impl ScreenLabelSubsystem {
             })
         };
         let pipelines = [make("labels poi", "labelVertex", "poiSpriteFragment"), make("labels route shield", "labelVertex", "routeShieldFragment"), make("labels text", "labelVertex", "labelTextFragment")];
+        // The road names' pipeline is the one a backend may refuse: the map keeps its other labels without it.
+        // A shader a backend cannot translate is an internal error, a wrong layout a validation one.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let road_pipeline = make("labels road text", "roadLabelVertex", "roadLabelTextFragment");
+        // Native wgpu settles an error scope as it is popped: one poll reads it.
+        let settled = |scope: wgpu::ErrorScopeGuard| {
+            let mut popped = std::pin::pin!(scope.pop());
+            match popped.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                std::task::Poll::Ready(error) => error,
+                std::task::Poll::Pending => None,
+            }
+        };
+        let errors = [settled(internal), settled(validation)];
+        let road_pipeline: Option<wgpu::RenderPipeline> = match errors.into_iter().flatten().next() {
+            Some(error) => {
+                log::warn!("no road names: {error}");
+                None
+            }
+            None => Some(road_pipeline),
+        };
+        let road_names = road_pipeline.is_some();
         let atlas_group = |view: &wgpu::TextureView, label: &str| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
@@ -245,7 +294,7 @@ impl ScreenLabelSubsystem {
             })
         };
         let atlas_groups = [atlas_group(&atlases.text, "label atlas bold"), atlas_group(&atlases.thin_text, "label atlas thin"), atlas_group(&atlases.poi_sprites, "poi sprites")];
-        // The road names' scene: off, over a one-texel depth, until 4c.
+        // The road names' scene: off, over a one-texel depth, until there are buildings to hide behind.
         let scene_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("road label scene"), size: ROAD_LABEL_SCENE_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let fallback_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("road label scene fallback"),
@@ -265,16 +314,17 @@ impl ScreenLabelSubsystem {
         });
         let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("label frame"), size: LABEL_FRAME_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let label_buffer = storage(device, "label records", 32 * 1024);
-        let road_glyph_buffer = storage(device, "road glyph records", ROAD_GLYPH_RECORD_BYTES);
+        let road_glyph_buffer = storage(device, "road glyph records", ROAD_GLYPH_RECORD_BYTES * 1024);
         let frame_group = Self::frame_group(device, &frame_layout, &frame_uniform, &label_buffer, &road_glyph_buffer);
         let draw_buffer = storage(device, "label draws", 16 * 1024);
         let draw_group = Self::draw_group(device, &draw_layout, &draw_buffer);
         ScreenLabelSubsystem {
             device: device.clone(),
             sources,
-            prepare: BaseLabelPrepare::new(LabelBaseSettings::default()),
+            prepare: BaseLabelPrepare::new(LabelBaseSettings { road_names, ..LabelBaseSettings::default() }),
             label_opacity: LabelOpacity::default(),
             pipelines,
+            road_pipeline,
             frame_layout,
             draw_layout,
             atlas_groups,
@@ -309,12 +359,17 @@ impl ScreenLabelSubsystem {
 
     /// Whether a label is still fading: the host draws again while one is.
     pub fn is_fading(&self) -> bool {
-        self.prepare.fades_active
+        self.prepare.fades_active()
     }
 
-    /// The labels the last frame showed, at least partly.
+    /// The labels the last frame showed, at least partly: the base labels and the road names' instances.
     pub fn shown_count(&self) -> usize {
-        self.prepare.alphas().iter().filter(|&&alpha| alpha > 0.0).count()
+        self.prepare.alphas().iter().chain(self.prepare.road_alphas()).filter(|&&alpha| alpha > 0.0).count()
+    }
+
+    /// The road names the last frame showed, at least partly, one per road and anchor.
+    pub fn road_names_shown(&self) -> usize {
+        self.prepare.road_alphas().iter().filter(|&&alpha| alpha > 0.0).count()
     }
 
     fn push_draw(&mut self, pipeline: Pipeline, atlas: Atlas, tile: &Arc<TileLabels>, span: super::tile_labels::LabelVertexSpan, values: [f32; 16], shift: usize) {
@@ -354,6 +409,19 @@ impl ScreenLabelSubsystem {
                 self.push_draw(Pipeline::Text, atlas, tile, *span, text_style_record(style, handover, pixels_per_point, opacity.opacity(style)), *shift);
             }
         }
+        // The road names, after every base label: their shift is the record's first glyph in the frame's glyph records.
+        let roads: Vec<(Arc<TileLabels>, LabelTextStyle, usize)> = self.prepare.road_draws.iter().map(|&(index, shift)| {
+            let record = &self.prepare.road.records[index];
+            (record.labels.clone(), record.style, shift)
+        }).collect();
+        for (tile, style, shift) in &roads {
+            let atlas = match style.weight {
+                LabelFontWeight::Bold => Atlas::Bold,
+                LabelFontWeight::Thin => Atlas::Thin,
+            };
+            // The road names stand on the plane alone: the plane's colours.
+            self.push_draw(Pipeline::RoadText, atlas, tile, tile.runs.road_glyphs, text_style_record(style, 1.0, pixels_per_point, opacity.opacity(style)), *shift);
+        }
     }
 }
 
@@ -379,6 +447,8 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             draw_width: f64::from(context.draw_width),
             draw_height: f64::from(context.draw_height),
             planning_zoom: context.planning_zoom,
+            // The targets come finest first.
+            tile_zoom_level: view.content.targets.first().map_or(0, |target| target.tile.z),
             pixels_per_point: context.pixels_per_point,
             time_seconds: context.time_seconds,
             flat_render_state: presentation.flat,
@@ -406,6 +476,15 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             self.frame_group = Self::frame_group(&self.device, &self.frame_layout, &self.frame_uniform, &self.label_buffer, &self.road_glyph_buffer);
         }
         queue.write_buffer(&self.label_buffer, 0, &record_bytes);
+        let road_records = &self.prepare.road_glyph_records[..self.prepare.road_glyph_count * ROAD_GLYPH_FLOATS];
+        if !road_records.is_empty() {
+            let road_bytes: Vec<u8> = road_records.iter().flat_map(|value| value.to_le_bytes()).collect();
+            if road_bytes.len() as u64 > self.road_glyph_buffer.size() {
+                self.road_glyph_buffer = storage(&self.device, "road glyph records", grown_size(self.road_glyph_buffer.size(), road_bytes.len() as u64));
+                self.frame_group = Self::frame_group(&self.device, &self.frame_layout, &self.frame_uniform, &self.label_buffer, &self.road_glyph_buffer);
+            }
+            queue.write_buffer(&self.road_glyph_buffer, 0, &road_bytes);
+        }
         if self.draw_records.len() as u64 > self.draw_buffer.size() {
             self.draw_buffer = storage(&self.device, "label draws", grown_size(self.draw_buffer.size(), self.draw_records.len() as u64));
             self.draw_group = Self::draw_group(&self.device, &self.draw_layout, &self.draw_buffer);
@@ -430,7 +509,11 @@ impl RenderSubsystem for ScreenLabelSubsystem {
         let (mut bound_pipeline, mut bound_atlas) = (None, None);
         for draw in &self.draws {
             if bound_pipeline != Some(draw.pipeline) {
-                pass.set_pipeline(&self.pipelines[draw.pipeline as usize]);
+                let pipeline = match draw.pipeline {
+                    Pipeline::RoadText => self.road_pipeline.as_ref().expect("a road draw has its pipeline"),
+                    other => &self.pipelines[other as usize],
+                };
+                pass.set_pipeline(pipeline);
                 bound_pipeline = Some(draw.pipeline);
             }
             if bound_atlas != Some(draw.atlas) {
@@ -440,5 +523,20 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             pass.set_vertex_buffer(0, draw.tile.buffer.slice(draw.byte_offset..draw.byte_offset + u64::from(draw.vertex_count) * LABEL_VERTEX_BYTES));
             pass.draw(0..draw.vertex_count, draw.instance..draw.instance + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_shader_reads_its_scene_depth_as_the_rewrite_expects() {
+        // An edit to these lines of label-text.wgsl shows here, not as road names missing on a GL device.
+        let (source, depth_as_float) = label_text_source(map_shaders::source("labels/shaders/label-text.wgsl").expect("the label shader"));
+        assert!(depth_as_float);
+        assert!(source.contains("var sceneDepth: texture_2d<f32>;") && !source.contains("texture_depth_2d"));
+        // A shader read another way is taken as it is.
+        assert_eq!(label_text_source("fn main() {}"), ("fn main() {}".to_string(), false));
     }
 }

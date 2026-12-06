@@ -679,6 +679,29 @@ fn the_names_of_moscow_draw_over_the_map() {
 }
 
 #[test]
+fn the_road_names_lie_along_the_streets() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    starless(&mut engine);
+    // Moscow's centre at street level, from above and tilted, then turned half round: the names read the same way up.
+    for (zoom, bearing, pitch, name) in [(16.0, 0.0, 0.0, "roads-moscow"), (16.0, 0.0, 0.9, "roads-moscow-tilted"), (16.0, 3.0, 0.9, "roads-moscow-turned")] {
+        engine.set_camera_position(55.7539, 37.6208, zoom, bearing, pitch).expect("Moscow");
+        let stats = frame_with_tiles(&mut engine);
+        keep_frame(&engine.read_pixels().expect("offscreen"), 1080, 1920, name);
+        eprintln!("{name}: {} road names shown, {} labels in all", stats.road_names_shown, stats.labels_shown);
+        assert!(stats.road_names_shown > 0, "{name} names its streets: {stats:?}");
+        assert!(stats.road_names_shown < stats.labels_shown, "{name} keeps its other names: {stats:?}");
+    }
+    // On the globe the road names are not placed.
+    engine.set_camera_position(55.75, 37.62, 3.0, 0.0, 0.0).expect("the globe");
+    let globe = frame_with_tiles(&mut engine);
+    assert_eq!(globe.road_names_shown, 0, "{globe:?}");
+}
+
+#[test]
 fn the_names_stand_on_the_globe_and_through_the_unroll() {
     if fixture_archive().is_none() {
         eprintln!("no fixtures, the label test is skipped");

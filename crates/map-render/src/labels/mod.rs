@@ -11,6 +11,7 @@ pub mod cache;
 pub mod prepare;
 pub mod projection;
 pub mod rank;
+pub mod road;
 pub mod screen;
 pub mod tile_labels;
 pub mod visibility;
