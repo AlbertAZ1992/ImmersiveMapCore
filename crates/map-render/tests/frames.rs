@@ -728,3 +728,37 @@ fn images_that_do_not_decode_leave_the_map_without_labels() {
     assert!(!engine.has_labels());
     validated_frame(&mut engine);
 }
+
+#[test]
+fn the_water_names_lie_on_the_water() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    starless(&mut engine);
+    // The letters of a box around the Black Sea's name, at the centre of the frame: darker than the water.
+    let letters = |engine: &MapEngine| {
+        let pixels = engine.read_pixels().expect("offscreen");
+        let mut count = 0;
+        for y in 930..990 {
+            for x in 420..660 {
+                let pixel = &pixels[(y * 1080 + x) * 4..][..3];
+                if pixel[0] < 130 && pixel[2] > 150 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    // On the globe over the name's anchor, from the zoom it ships at (4): there, and not half a zoom before.
+    engine.set_camera_position(43.95, 33.96, 4.5, 0.0, 0.0).expect("the Black Sea");
+    let stats = frame_with_tiles(&mut engine);
+    keep_frame(&engine.read_pixels().expect("offscreen"), 1080, 1920, "surface-black-sea");
+    assert!(stats.spherical && stats.surface_names_shown > 0, "{stats:?}");
+    let shown = letters(&engine);
+    assert!(shown > 100, "the Black Sea's name is painted on it: {shown} pixels of letters");
+    engine.set_camera_position(43.95, 33.96, 3.5, 0.0, 0.0).expect("the Black Sea");
+    frame_with_tiles(&mut engine);
+    assert_eq!(letters(&engine), 0, "no name before its zoom");
+}

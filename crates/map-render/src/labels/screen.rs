@@ -19,7 +19,6 @@
 //! world's depth waits for the buildings (step 5), so the road scene is
 //! bound switched off.
 
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use map_style::style::{LabelFontWeight, LabelOpacity, LabelOpacityFrame, LabelTextStyle, RouteShieldShape};
@@ -265,26 +264,7 @@ impl ScreenLabelSubsystem {
         };
         let pipelines = [make("labels poi", "labelVertex", "poiSpriteFragment"), make("labels route shield", "labelVertex", "routeShieldFragment"), make("labels text", "labelVertex", "labelTextFragment")];
         // The road names' pipeline is the one a backend may refuse: the map keeps its other labels without it.
-        // A shader a backend cannot translate is an internal error, a wrong layout a validation one.
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let road_pipeline = make("labels road text", "roadLabelVertex", "roadLabelTextFragment");
-        // Native wgpu settles an error scope as it is popped: one poll reads it.
-        let settled = |scope: wgpu::ErrorScopeGuard| {
-            let mut popped = std::pin::pin!(scope.pop());
-            match popped.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-                std::task::Poll::Ready(error) => error,
-                std::task::Poll::Pending => None,
-            }
-        };
-        let errors = [settled(internal), settled(validation)];
-        let road_pipeline: Option<wgpu::RenderPipeline> = match errors.into_iter().flatten().next() {
-            Some(error) => {
-                log::warn!("no road names: {error}");
-                None
-            }
-            None => Some(road_pipeline),
-        };
+        let road_pipeline = crate::gpu::built_or_refused(device, || make("labels road text", "roadLabelVertex", "roadLabelTextFragment")).map_err(|error| log::warn!("no road names: {error}")).ok();
         let road_names = road_pipeline.is_some();
         let atlas_group = |view: &wgpu::TextureView, label: &str| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {

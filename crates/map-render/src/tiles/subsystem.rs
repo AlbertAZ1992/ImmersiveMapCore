@@ -387,6 +387,13 @@ impl FlatTilesSubsystem {
         self.label_sources = Some(sources);
     }
 
+    /// The world's frame bindings, its layout and its group: the camera,
+    /// the ground fog and the globe, which what lies on the ground (the
+    /// names painted on the map) is drawn with as the ground is.
+    pub fn frame_bindings(&self) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+        (self.pipelines.frame_layout.clone(), self.frame_group.clone())
+    }
+
     /// The tiles of `loader`, drawn for `formats`, the globe's in the clip-distance variant `clip_distances` says the device runs.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader, clip_distances: bool) -> FlatTilesSubsystem {
         let pipelines = FlatTilePipelines::new(device, formats, clip_distances);

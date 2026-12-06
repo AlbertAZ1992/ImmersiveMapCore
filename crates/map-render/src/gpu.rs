@@ -136,3 +136,26 @@ impl GpuContext {
         )
     }
 }
+
+/// What `build` makes on `device`, or the error the device reports while it
+/// does: for a pipeline a backend may refuse, where the map does without it
+/// rather than lose the device. A shader a backend cannot translate is an
+/// internal error, a wrong layout a validation one.
+pub fn built_or_refused<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, String> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let built = build();
+    // Native wgpu settles an error scope as it is popped: one poll reads it.
+    let settled = |scope: wgpu::ErrorScopeGuard| {
+        let mut popped = std::pin::pin!(scope.pop());
+        match popped.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(error) => error,
+            std::task::Poll::Pending => None,
+        }
+    };
+    let errors = [settled(internal), settled(validation)];
+    match errors.into_iter().flatten().next() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(built),
+    }
+}

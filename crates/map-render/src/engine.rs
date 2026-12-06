@@ -46,6 +46,7 @@ use crate::ground_fog::{self, GroundFogInput};
 use crate::horizon::HorizonSubsystem;
 use crate::labels::atlases::{LabelAtlases, LabelImages};
 use crate::labels::screen::{ScreenLabelSubsystem, SharedLabelSources};
+use crate::labels::surface::SurfaceLabelSubsystem;
 use crate::scene::{FogSettings, SceneSettings, frame_clear_color};
 use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
@@ -242,6 +243,8 @@ pub struct FrameStats {
     pub labels_shown: usize,
     /// Of `labels_shown`, the road names: one per road and anchor.
     pub road_names_shown: usize,
+    /// The names painted on the map, apart from `labels_shown`: one per name and world copy.
+    pub surface_names_shown: usize,
 }
 
 /// Where the frames go: a window's surface, or a texture for a host with no window.
@@ -255,9 +258,10 @@ pub struct MapEngine {
     target: Target,
     frame_engine: FrameEngine,
     flat_tiles: FlatTilesSubsystem,
-    /// The label images on the GPU, when the host shipped them and they decoded.
     /// The screen labels, when the host shipped their images and they decoded.
     screen_labels: Option<ScreenLabelSubsystem>,
+    /// The names painted on the map, beside them where the device builds their pipelines.
+    surface_labels: Option<SurfaceLabelSubsystem>,
     style: TileStyle,
     tile_grid: TileGridSubsystem,
     show_tile_grid: bool,
@@ -377,9 +381,20 @@ impl MapEngine {
         // Images that do not decode leave the map without labels, rather than without a map.
         let label_atlases = tiles.label_images.as_ref().and_then(|images| LabelAtlases::new(&gpu.device, &gpu.queue, images).map_err(|why| log::warn!("no labels: {why}")).ok());
         let mut flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(label_atlases.is_some()), gpu.capabilities.clip_distances);
-        let screen_labels = label_atlases.map(|atlases| {
-            let sources = SharedLabelSources::default();
+        let sources = SharedLabelSources::default();
+        if label_atlases.is_some() {
             flat_tiles.share_label_sources(sources.clone());
+        }
+        let surface_labels = label_atlases.as_ref().and_then(|atlases| {
+            SurfaceLabelSubsystem::new(&gpu.device, formats, flat_tiles.frame_bindings(), atlases, sources.clone(), gpu.capabilities.clip_distances)
+                .map_err(|why| log::warn!("no names painted on the map: {why}"))
+                .ok()
+                .map(|mut labels| {
+                    labels.set_label_opacity(crate::tiles::loader::label_opacity(TileStyle::Day));
+                    labels
+                })
+        });
+        let screen_labels = label_atlases.map(|atlases| {
             let mut labels = ScreenLabelSubsystem::new(&gpu.device, formats, atlases, sources);
             labels.set_label_opacity(crate::tiles::loader::label_opacity(TileStyle::Day));
             labels
@@ -391,7 +406,7 @@ impl MapEngine {
         let mut camera = CameraStateController::new(CameraSettings::default());
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default())), attribution: tiles.resolved_attribution() }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, surface_labels, style: TileStyle::Day, tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(), width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default())), attribution: tiles.resolved_attribution() }
     }
 
     /// Whether the map has its labels: the host shipped their images and
@@ -446,6 +461,9 @@ impl MapEngine {
         self.style = if night { TileStyle::Night } else { TileStyle::Day };
         self.flat_tiles.set_style(self.style);
         if let Some(labels) = &mut self.screen_labels {
+            labels.set_label_opacity(crate::tiles::loader::label_opacity(self.style));
+        }
+        if let Some(labels) = &mut self.surface_labels {
             labels.set_label_opacity(crate::tiles::loader::label_opacity(self.style));
         }
         self.map_color = map_color(self.style);
@@ -659,9 +677,9 @@ impl MapEngine {
     pub fn render(&mut self) -> Result<FrameStats, EngineError> {
         let input = ViewInput { camera_state: self.camera.camera_state(), planning_zoom: self.camera.planning_zoom(), draw_width: self.width as f64, draw_height: self.height as f64, forced_surface: None, relief_heights: None };
         let Some(view) = self.view.resolve(&self.settings, &input) else {
-            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0, road_names_shown: 0 });
+            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0 });
         };
-        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0, road_names_shown: 0 };
+        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0 };
         let (frame, texture_view) = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -699,6 +717,10 @@ impl MapEngine {
         if let Some(labels) = &mut self.screen_labels {
             subsystems.push(labels);
         }
+        // After the screen labels, which hand the sources back as they finish with them.
+        if let Some(labels) = &mut self.surface_labels {
+            subsystems.push(labels);
+        }
         if self.show_tile_grid {
             subsystems.push(&mut self.tile_grid);
         }
@@ -706,6 +728,7 @@ impl MapEngine {
         stats.tile_stats = self.flat_tiles.stats();
         stats.labels_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::shown_count);
         stats.road_names_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::road_names_shown);
+        stats.surface_names_shown = self.surface_labels.as_ref().map_or(0, SurfaceLabelSubsystem::shown_count);
         if let Some(frame) = frame {
             self.gpu.queue.present(frame);
         }
