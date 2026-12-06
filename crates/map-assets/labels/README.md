@@ -4,10 +4,10 @@ The files the labels are drawn from: the two text atlases with their glyph metri
 
 | File | What it is | Size | SHA-256 |
 | --- | --- | --- | --- |
-| `atlas.webp` | The bold text atlas: Noto Sans Bold, MTSDF, 2048×2048 | 835,876 bytes | `e2c351a545e173089125418263e12334ca9ad253583bbb814445766b9363fe73` |
-| `atlas.json` | Its glyph metrics | 87,157 bytes | `3a9628711b59aef8fc8a4056bef171c4198e18d59060093a4c8a89b27970fff7` |
-| `atlas_thin.webp` | The thin text atlas: Noto Sans Regular, MTSDF, 2048×2048 | 813,724 bytes | `91a5afba707be9e3c21d68a0e3daa7b1a0581eaa278e438bb2e8cc29bacce389` |
-| `atlas_thin.json` | Its glyph metrics | 87,152 bytes | `57d66fdc2b9a867bd4c51562a2b441fda45c0ee7646c3fafbd28dc672d8b0c2d` |
+| `atlas.webp` | The bold text atlas: Noto Sans Bold, MTSDF, 2048×2048 | 835,908 bytes | `98ede69fb35bdb78ff8e517e9ac838989137debd9dc9dda1c6b4b521ef99e850` |
+| `atlas.json` | Its glyph metrics | 95,681 bytes | `7fe1d572a48a74232661fcba7f6c4f1c79baf0179d44aafba65dbdf8a0b384e2` |
+| `atlas_thin.webp` | The thin text atlas: Noto Sans Regular, MTSDF, 2048×2048 | 813,756 bytes | `725ebc02b356d678247de97b7044bad9b75739699d3f7f5b9f73bbb2741fbb99` |
+| `atlas_thin.json` | Its glyph metrics | 96,416 bytes | `6557b0a4ebdcc1fbfde0784e41d727c6e8c57f2086e0061267b1dc14182560f6` |
 | `poi_sprites.webp` | The POI icons: 5×5 cells of 128 texels, white with the coverage in alpha | 9,146 bytes | `32d406fa8c99152d2d158d6e62595ffff38d1b71dae069d74d889ef8fd870af7` |
 | `poi_sprites.json` | The sprites' layout and the Maki icon in each cell | 2,097 bytes | `23afb3eaf426d4236c88c7c48d66648f9af8b7e0e10ade7c80ee42ae4e1c1300` |
 
@@ -15,8 +15,8 @@ The images' decoded pixels, as a renderer uploads them: RGBA with straight alpha
 
 | Image | SHA-256 of the RGBA pixels |
 | --- | --- |
-| `atlas.webp` | `00e366cffe9ed3208f29c424a6a95f92d61cb24811093b073610fdcca9f52e30` |
-| `atlas_thin.webp` | `73faaf3050920e8f28523ba121c4287fef9e57a98f60b7c9cd35e84ecda19f97` |
+| `atlas.webp` | `1d29599c52cb0042bd13e2dd5b34af32aba982b2c1a88b27af2626609f6dd149` |
+| `atlas_thin.webp` | `62423df3ec01339073c9d1b226f720072ddf4e8bf65c8d34d6c0ea917604b3fe` |
 | `poi_sprites.webp` | `6674fe7a3fedbeb651f883e596d03f656123bf45953f1ec81f7e1a21e140dd11` |
 
 The crate's tests check the files and the pixels against these digests.
@@ -32,11 +32,17 @@ crates/map-assets/labels/bake/bake_text_atlases.sh \
   --font /path/to/NotoSans-Bold.ttf --thin-font /path/to/NotoSans-Regular.ttf
 ```
 
-It needs msdf-atlas-gen and cwebp, and runs on macOS and Linux. The fonts are not kept here: download them from the [Noto project](https://github.com/notofonts/latin-greek-cyrillic).
+It needs msdf-atlas-gen and cwebp, and runs on macOS and Linux. The fonts are not kept here: they come from a tagged release of the [Noto project](https://github.com/notofonts/latin-greek-cyrillic), named below with the tools, so a bake on either system starts from the same files.
 
 A new atlas changes how every port lays text out: `text-layout`'s `PREPARED_TILE_TEXT_REVISION` goes up with it, this file takes the new sizes and digests, and Swift converts its `.bgra` again.
 
-**How the committed atlases were made.** The script moved here from the Swift repository, `Tools/TextAtlas/generate_text_atlas.sh` (last changed in [`1a4f2b96`](https://github.com/artembobkin/ImmersiveMap/commit/1a4f2b96)), which wrote raw BGRA from msdf-atlas-gen's PNG. The web repository's `scripts/encode-atlases.mjs` encoded those as these WebP files; decoded, they are Swift's `.bgra` pixels exactly. The metrics are the values msdf-atlas-gen wrote, with its 17-digit decimals shortened (`1.3620000000000001` is `1.362`, the same double); a new bake writes them as msdf-atlas-gen does. **Which release of Noto Sans and of msdf-atlas-gen made them was not recorded.** Baking with Debian's Noto Sans (2020-12-25) and msdf-atlas-gen 1.4 (built without Skia) gives the same glyphs and the same font metrics, but the glyphs' bounds and the pixels differ, so a new bake moves the text a little, and should be made on purpose.
+**The inputs of the committed atlases.** A bake with these makes the committed files byte for byte, as two bakes on Linux did, one from the release's unhinted fonts and one from its hinted ones. A bake on a Mac has not been tried yet:
+
+- **The fonts:** Noto Sans **v2.010**, the Noto project's release [`NotoSans-v2.010`](https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSans-v2.010), `NotoSans-v2.010.zip` (SHA-256 `450294e605a6b3a163d96ecf60649030a86ec2fe1a2002649811fe20bec77e99`). The bold atlas is `NotoSans/unhinted/ttf/NotoSans-Bold.ttf` (`1609720b19d1e6e8717a34bf7b2fb68fec1f65c3eae6a7382877655bfd68e1a9`), the thin one `NotoSans/unhinted/ttf/NotoSans-Regular.ttf` (`32d4b8fb38b36827079df605879e3d463c348d0058135135c6459824eeb12440`). The release's hinted fonts bake the same files: msdf-atlas-gen reads the outlines unhinted.
+- **msdf-atlas-gen 1.4** on **msdfgen 1.13.1**, built as Homebrew builds them (`brew install msdf-atlas-gen`): without Skia (`-DMSDF_ATLAS_USE_SKIA=OFF`, `-DMSDFGEN_USE_SKIA=OFF`), msdfgen as its own library (`-DMSDF_ATLAS_MSDFGEN_EXTERNAL=ON`), no Artery Font. On Linux, the same from the tags' sources, `v1.4.tar.gz` (SHA-256 `57db9548b30905b18640ceab5011144e9d362f33a53748bef6be53dd743c9992`) and msdfgen's `v1.13.1.tar.gz`. Skia changes how overlapping contours are joined, and so the pixels.
+- **cwebp 1.6.0.**
+
+These atlases replace the ones moved from the Swift repository (`Tools/TextAtlas/generate_text_atlas.sh`, last changed in [`1a4f2b96`](https://github.com/artembobkin/ImmersiveMap/commit/1a4f2b96)), whose fonts and tools were not recorded. Those were Noto Sans 2.008, from [googlefonts/noto-fonts](https://github.com/googlefonts/noto-fonts) at `c971829a87` (every glyph's advance matches), a version the Noto project tagged in its sources but never released. Noto Sans 2.010 draws the same glyphs: the new atlases have the old metrics and bounds to the last digit, and differ from the old images in 23 texels (5 bold, 18 thin) by at most 14 of 255 in one channel, so no port's text moves and `PREPARED_TILE_TEXT_REVISION` stays. The metrics are written as msdf-atlas-gen writes them, 17 significant digits where the old files had them shortened (`1.3620000000000001` for `1.362`, the same double). The current release, v2.015, respaces many glyphs (286 of the bold atlas's advances change, by up to 0.07 em); moving to it would be a change of its own, made on purpose.
 
 ## The POI sprites
 
