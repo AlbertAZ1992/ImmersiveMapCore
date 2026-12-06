@@ -33,13 +33,20 @@ export AR_aarch64_linux_android="$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-ar
 
 adb get-state >/dev/null || { echo "No device: check 'adb devices'." >&2; exit 1; }
 
-# The test executables, from cargo's own report of what it built.
+# The test executables, from cargo's own report of what it built. A build
+# error fails the run, with cargo's errors shown: the tests that did build
+# would otherwise run alone and pass.
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+if ! cargo test --workspace --no-run --target aarch64-linux-android --message-format=json-render-diagnostics >"$report"; then
+  echo "The tests did not build for aarch64-linux-android." >&2
+  exit 1
+fi
 tests=()
 while IFS= read -r executable; do
   tests+=("$executable")
 done < <(
-  cargo test --workspace --no-run --target aarch64-linux-android --message-format=json 2>/dev/null |
-    grep '"reason":"compiler-artifact"' | grep '"test":true' |
+  grep '"reason":"compiler-artifact"' "$report" | grep '"test":true' |
     sed -n 's/.*"executable":"\([^"]*\)".*/\1/p'
 )
 [ "${#tests[@]}" -gt 0 ] || { echo "No test was built." >&2; exit 1; }
