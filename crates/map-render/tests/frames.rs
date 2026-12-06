@@ -762,3 +762,44 @@ fn the_water_names_lie_on_the_water() {
     frame_with_tiles(&mut engine);
     assert_eq!(letters(&engine), 0, "no name before its zoom");
 }
+
+#[test]
+fn the_labels_go_off_and_change_their_language() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the label test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    starless(&mut engine);
+    engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
+    let english = frame_with_tiles(&mut engine);
+    let english_pixels = engine.read_pixels().expect("offscreen");
+    assert!(english.labels_shown > 0, "{english:?}");
+    assert_eq!(engine.label_settings(), map_render::LabelSettings::default());
+
+    // Off: the tiles are parsed again without text, and nothing is placed meanwhile.
+    engine.set_label_settings(map_render::LabelSettings { is_enabled: false, ..Default::default() });
+    let first = validated_frame(&mut engine);
+    assert_eq!(first.labels_shown + first.surface_names_shown, 0, "{first:?}");
+    assert!(engine.is_loading(), "the tiles are parsed again");
+    let off = frame_with_tiles(&mut engine);
+    assert_eq!(off.labels_shown, 0, "{off:?}");
+    let off_pixels = engine.read_pixels().expect("offscreen");
+
+    // On again, in Russian: the names are other words.
+    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("ru"), ..Default::default() });
+    let russian = frame_with_tiles(&mut engine);
+    let russian_pixels = engine.read_pixels().expect("offscreen");
+    keep_frame(&russian_pixels, 1080, 1920, "labels-moscow-russian");
+    assert!(russian.labels_shown > 0, "{russian:?}");
+
+    engine.set_label_settings(map_render::LabelSettings::default());
+    frame_with_tiles(&mut engine);
+    let again = engine.read_pixels().expect("offscreen");
+    let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count();
+    let (off_diff, russian_diff, again_diff) = (differing(&english_pixels, &off_pixels), differing(&english_pixels, &russian_pixels), differing(&english_pixels, &again));
+    eprintln!("pixels differing from English: off {off_diff}, Russian {russian_diff}, English again {again_diff}");
+    assert!(off_diff > 1000, "the labels' pixels go: {off_diff}");
+    assert!(russian_diff > 1000, "the Russian names are drawn: {russian_diff}");
+    assert!(again_diff * 20 < russian_diff, "English again draws as before: {again_diff}");
+}

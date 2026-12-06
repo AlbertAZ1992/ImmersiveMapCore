@@ -8,12 +8,14 @@
 //! call the core directly. The render thread hands over what it wants with
 //! `want` and takes what landed with `landed`; it never waits on a worker.
 //!
-//! The tiles are parsed in a style (`TileStyle`), which `set_style`
-//! changes while the workers run: each takes the new one before its next
-//! tile, and every tile lands with the revision of the style it was parsed
-//! in, so the render thread can tell a tile of the old style from one of
-//! the new. The bytes come from the same cache and archive whatever the
-//! style: only the parse is done again.
+//! The tiles are parsed in a style (`TileStyle`) and with the label
+//! settings (`LabelSettings`: whether there are labels, their language and
+//! fallback), which `set_parse_settings` changes while the workers run:
+//! each takes the new ones before its next tile, and every tile lands with
+//! the revision of the settings it was parsed with, so the render thread
+//! can tell a tile of the old settings from one of the new. The bytes come
+//! from the same cache and archive whatever the settings: only the parse
+//! is done again.
 //!
 //! The overview of the globe, when the host ships one, is laid into the
 //! tiles of the zooms it covers as they are read (`lay_overview`, the web's
@@ -70,10 +72,44 @@ pub enum TileStyle {
     Night,
 }
 
+/// The label settings a tile is parsed with (the npm package's
+/// `labels.isEnabled`, `labels.language` and `labels.fallbackPolicy`):
+/// baked into the prepared tiles, so a change parses them again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelSettings {
+    /// Whether the map has labels at all: off, the parse lays no text out
+    /// and the label subsystems have nothing to place. On by default.
+    pub is_enabled: bool,
+    /// The language the names are shown in. English by default.
+    pub language: LabelLanguage,
+    /// What a name shows when a feature has none in the language. International by default.
+    pub fallback_policy: LabelFallbackPolicy,
+}
+
+impl LabelSettings {
+    /// Labels on, in English, with the international fallback.
+    pub fn new() -> LabelSettings {
+        LabelSettings { is_enabled: true, language: LabelLanguage::english(), fallback_policy: LabelFallbackPolicy::default() }
+    }
+}
+
+impl Default for LabelSettings {
+    fn default() -> LabelSettings {
+        LabelSettings::new()
+    }
+}
+
+/// What the workers parse with: the style and the label settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseSettings {
+    pub style: TileStyle,
+    pub labels: LabelSettings,
+}
+
 pub struct Landed {
     pub tile: T,
     pub outcome: Outcome,
-    /// The revision of the style it was parsed in (`TileLoader::style_revision`).
+    /// The revision of the settings it was parsed with (`TileLoader::style_revision`).
     pub style_revision: u64,
     /// How long the worker spent on it, read and parse, in seconds.
     pub seconds: f64,
@@ -98,9 +134,9 @@ struct Shared {
     cache: Option<DiskCache>,
     /// Whether the cache was checked against the archive's version, once its header was read.
     cache_checked: std::sync::Once,
-    /// The style the workers parse in, with its revision, bumped at each change.
-    style: Mutex<(u64, TileStyle)>,
-    /// Whether the parse lays the labels out.
+    /// The settings the workers parse with, with their revision, bumped at each change.
+    settings: Mutex<(u64, ParseSettings)>,
+    /// Whether the labels can be laid out: the host shipped their images.
     labels: bool,
     /// Tiles sent and not taken by `landed` yet: counted before a worker
     /// lets go of its tile, so `is_busy` never misses one in between.
@@ -113,17 +149,19 @@ pub struct TileLoader {
     workers: Vec<JoinHandle<()>>,
 }
 
-/// The parser a worker parses with: the built-in style in `style`'s
-/// palette, with the labels the atlases carry the glyphs of when `labels`
-/// says, without the relief, which this port does not draw yet.
-fn parser(style: TileStyle, labels: bool) -> TileMvtParser {
-    let style = match style {
+/// The parser a worker parses with: the built-in style in the settings'
+/// palette, with the labels the atlases carry the glyphs of in the
+/// settings' language when `labels` (the atlases are there) and the
+/// settings say, without the relief, which this port does not draw yet.
+fn parser(settings: &ParseSettings, labels: bool) -> TileMvtParser {
+    let labels = labels && settings.labels.is_enabled;
+    let style = match settings.style {
         TileStyle::Day => ProtomapsBasemapMapStyle::default(),
         TileStyle::Night => ProtomapsBasemapMapStyle::night(),
     };
     let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
     let glyphs = if labels { text_layout::bundled().code_points() } else { Vec::new() };
-    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(glyphs), &LabelLanguage::default(), LabelFallbackPolicy::default());
+    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(glyphs), &settings.labels.language, settings.labels.fallback_policy);
     TileMvtParser::new(runtime, decisions, TileParseOptions::basic(labels, 14))
 }
 
@@ -192,8 +230,8 @@ pub fn merge_tiles(mut map: Vec<u8>, overview: &[u8]) -> Vec<u8> {
 }
 
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
-    let (mut revision, style) = *shared.style.lock().expect("not poisoned");
-    let mut parser = parser(style, shared.labels);
+    let (mut revision, settings) = shared.settings.lock().expect("not poisoned").clone();
+    let mut parser = parser(&settings, shared.labels);
     loop {
         let tile = {
             let mut queue = shared.queue.lock().expect("not poisoned");
@@ -208,11 +246,12 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
                 queue = shared.wake.wait(queue).expect("not poisoned");
             }
         };
-        // The style changed since the last tile: this one is parsed in the new one.
-        let (current, style) = *shared.style.lock().expect("not poisoned");
+        // The settings changed since the last tile: this one is parsed with the new ones.
+        let current = shared.settings.lock().expect("not poisoned").0;
         if current != revision {
+            let (current, settings) = shared.settings.lock().expect("not poisoned").clone();
             revision = current;
-            parser = self::parser(style, shared.labels);
+            parser = self::parser(&settings, shared.labels);
         }
         let started = std::time::Instant::now();
         let outcome = load(&shared, &parser, tile);
@@ -227,9 +266,9 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 
 impl TileLoader {
     /// A loader over an archive, with the overview laid in and a disk cache
-    /// when there are, on `threads` threads, parsing in `style`, the
-    /// labels laid out when `labels` says.
-    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, style: TileStyle, labels: bool) -> TileLoader {
+    /// when there are, on `threads` threads, parsing with `settings`, the
+    /// labels laid out when `labels` (their images are there) and the settings say.
+    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, settings: ParseSettings, labels: bool) -> TileLoader {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
             wake: Condvar::new(),
@@ -238,7 +277,7 @@ impl TileLoader {
             overview_warned: std::sync::Once::new(),
             cache,
             cache_checked: std::sync::Once::new(),
-            style: Mutex::new((0, style)),
+            settings: Mutex::new((0, settings)),
             labels,
             unclaimed: AtomicUsize::new(0),
         });
@@ -270,22 +309,28 @@ impl TileLoader {
         }
     }
 
-    /// Parses from now on in `style`: a worker takes it before its next
-    /// tile, and the tiles on their way land with the old revision. What
-    /// was wanted is dropped: the render thread asks again, in the new
-    /// style. Returns the new revision, the same one when the style is.
-    pub fn set_style(&self, style: TileStyle) -> u64 {
-        let mut current = self.shared.style.lock().expect("not poisoned");
-        if current.1 != style {
-            *current = (current.0 + 1, style);
+    /// Parses from now on with `settings`: a worker takes them before its
+    /// next tile, and the tiles on their way land with the old revision.
+    /// What was wanted is dropped: the render thread asks again, with the
+    /// new settings. Returns the new revision, the same one when the
+    /// settings are.
+    pub fn set_parse_settings(&self, settings: ParseSettings) -> u64 {
+        let mut current = self.shared.settings.lock().expect("not poisoned");
+        if current.1 != settings {
+            *current = (current.0 + 1, settings);
             self.shared.queue.lock().expect("not poisoned").wanted.clear();
         }
         current.0
     }
 
-    /// The revision of the style the tiles are parsed in now.
+    /// The settings the tiles are parsed with now.
+    pub fn parse_settings(&self) -> ParseSettings {
+        self.shared.settings.lock().expect("not poisoned").1.clone()
+    }
+
+    /// The revision of the settings the tiles are parsed with now.
     pub fn style_revision(&self) -> u64 {
-        self.shared.style.lock().expect("not poisoned").0
+        self.shared.settings.lock().expect("not poisoned").0
     }
 
     /// Whether a worker is on the tile.

@@ -53,7 +53,7 @@ use crate::globe::{self, GlobeFrameConstants, GlobeLight, GlobeLightSettings};
 use map_camera::SurfaceMode;
 use tile_parse::unification::RUN_SPHERE_VEILED;
 use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, road_layer_pass, style_fade_progress};
-use super::loader::{Outcome, TileKey, TileLoader, key};
+use super::loader::{LabelSettings, Outcome, ParseSettings, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
 use crate::labels::cache::label_sources;
@@ -522,8 +522,25 @@ impl FlatTilesSubsystem {
     /// stale stand-ins until the new ones land. Nothing happens when the
     /// style is the one the tiles are in.
     pub fn set_style(&mut self, style: TileStyle) {
+        let settings = ParseSettings { style, ..self.loader.parse_settings() };
+        self.set_parse_settings(settings);
+    }
+
+    /// Parses the tiles with the label settings `labels` from now on, as `set_style` does.
+    pub fn set_label_settings(&mut self, labels: LabelSettings) {
+        let settings = ParseSettings { labels, ..self.loader.parse_settings() };
+        self.set_parse_settings(settings);
+    }
+
+    /// The label settings the tiles are parsed with.
+    pub fn label_settings(&self) -> LabelSettings {
+        self.loader.parse_settings().labels
+    }
+
+    fn set_parse_settings(&mut self, settings: ParseSettings) {
         let revision = self.loader.style_revision();
-        if self.loader.set_style(style) == revision {
+        let style = settings.style;
+        if self.loader.set_parse_settings(settings) == revision {
             return;
         }
         self.cap_colors = cap_colors(style);
@@ -533,7 +550,7 @@ impl FlatTilesSubsystem {
                 resident.stale = true;
             }
         }
-        // A tile that failed may well parse in another style.
+        // A tile that failed may well parse with other settings.
         self.failed.clear();
     }
 

@@ -54,7 +54,7 @@ use map_style::style::{Attribution, AttributionCredit};
 
 use crate::tiles::archive::{Archive, ByteRanges, FileRanges, HttpRanges, MemoryRanges};
 use crate::tiles::cache::DiskCache;
-use crate::tiles::loader::{TileLoader, TileStyle};
+use crate::tiles::loader::{LabelSettings, ParseSettings, TileLoader, TileStyle};
 use crate::tiles::subsystem::{FlatTilesSubsystem, TileStats};
 
 /// The hosted archive the web's map reads by default (`ImmersiveMapTilesService.tileArchiveURL`).
@@ -183,7 +183,7 @@ impl TileSettings {
         // Named by the archive's identity alone: made without the network, read offline.
         let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &archive.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
         let overview = self.overview_archive.as_ref().filter(|_| self.overview.is_enabled).map(|bytes| Archive::new(Box::new(MemoryRanges::new("overview", bytes.clone()))));
-        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), TileStyle::Day, labels)
+        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), ParseSettings { style: TileStyle::Day, labels: LabelSettings::new() }, labels)
     }
 }
 /// The style's map colour (`BaseColors::map`, the land's): what shows
@@ -477,6 +477,21 @@ impl MapEngine {
         self.style == TileStyle::Night
     }
 
+    /// The labels from now on (the npm package's `labels`): whether the map
+    /// has them, their language and their fallback. They are baked into the
+    /// prepared tiles, so the tiles are parsed again; the ones on screen stay
+    /// until the new ones land, and the host draws frames while
+    /// `is_loading` says so. Labels off, the label subsystems stop at once.
+    /// Nothing happens when the settings are the ones the tiles have.
+    pub fn set_label_settings(&mut self, settings: LabelSettings) {
+        self.flat_tiles.set_label_settings(settings);
+    }
+
+    /// The labels' settings: on, in English, with the international fallback, by default.
+    pub fn label_settings(&self) -> LabelSettings {
+        self.flat_tiles.label_settings()
+    }
+
     /// Draws the coverage over the map, each tile a square coloured by its zoom: the debug view of the tiles.
     pub fn set_tile_grid_visible(&mut self, visible: bool) {
         self.show_tile_grid = visible;
@@ -506,7 +521,7 @@ impl MapEngine {
     /// draws at every vsync until it ends (not a little later, as it waits
     /// on loading tiles).
     pub fn is_fading(&self) -> bool {
-        self.screen_labels.as_ref().is_some_and(ScreenLabelSubsystem::is_fading)
+        self.flat_tiles.label_settings().is_enabled && self.screen_labels.as_ref().is_some_and(ScreenLabelSubsystem::is_fading)
     }
 
     /// The drawable changed its size, in device pixels.
@@ -712,13 +727,15 @@ impl MapEngine {
         });
         let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, time_seconds, ground_fog };
         let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(self.map_color)) };
+        // Labels off, no label work at all: the tiles parsed again without them land in their time.
+        let labels_enabled = self.flat_tiles.label_settings().is_enabled;
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles, &mut self.horizon];
         // After the tiles, which hand it the frame's label sources as they plan.
-        if let Some(labels) = &mut self.screen_labels {
+        if labels_enabled && let Some(labels) = &mut self.screen_labels {
             subsystems.push(labels);
         }
         // After the screen labels, which hand the sources back as they finish with them.
-        if let Some(labels) = &mut self.surface_labels {
+        if labels_enabled && let Some(labels) = &mut self.surface_labels {
             subsystems.push(labels);
         }
         if self.show_tile_grid {
@@ -726,9 +743,11 @@ impl MapEngine {
         }
         self.frame_engine.frame(&self.gpu.device, &self.gpu.queue, &texture_view, &setup, &context, &mut subsystems);
         stats.tile_stats = self.flat_tiles.stats();
-        stats.labels_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::shown_count);
-        stats.road_names_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::road_names_shown);
-        stats.surface_names_shown = self.surface_labels.as_ref().map_or(0, SurfaceLabelSubsystem::shown_count);
+        if labels_enabled {
+            stats.labels_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::shown_count);
+            stats.road_names_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::road_names_shown);
+            stats.surface_names_shown = self.surface_labels.as_ref().map_or(0, SurfaceLabelSubsystem::shown_count);
+        }
         if let Some(frame) = frame {
             self.gpu.queue.present(frame);
         }
