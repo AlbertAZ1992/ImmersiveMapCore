@@ -153,7 +153,11 @@ pub struct TileLoader {
 /// palette, with the labels the atlases carry the glyphs of in the
 /// settings' language when `labels` (the atlases are there) and the
 /// settings say, without the relief, which this port does not draw yet.
-fn parser(settings: &ParseSettings, labels: bool) -> TileMvtParser {
+/// The buildings are extruded from `buildings::MINIMUM_SOURCE_ZOOM`, and a
+/// tile coarser than `deepest_zoom`, the tileset's deepest, keeps them by
+/// quarters, its merged buildings standing as groups (the web's
+/// `buildingDeepestSourceZoom`).
+fn parser(settings: &ParseSettings, labels: bool, deepest_zoom: i32) -> TileMvtParser {
     let labels = labels && settings.labels.is_enabled;
     let style = match settings.style {
         TileStyle::Day => ProtomapsBasemapMapStyle::default(),
@@ -162,7 +166,14 @@ fn parser(settings: &ParseSettings, labels: bool) -> TileMvtParser {
     let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
     let glyphs = if labels { text_layout::bundled().code_points() } else { Vec::new() };
     let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(glyphs), &settings.labels.language, settings.labels.fallback_policy);
-    TileMvtParser::new(runtime, decisions, TileParseOptions::basic(labels, 14))
+    let options = TileParseOptions { building_deepest_source_zoom: Some(deepest_zoom), ..TileParseOptions::basic(labels, super::buildings::MINIMUM_SOURCE_ZOOM) };
+    TileMvtParser::new(runtime, decisions, options)
+}
+
+/// The tileset's deepest zoom: the archive's once its header is read, the
+/// tiles service's until then (a tile read from the disk cache reads no header).
+fn deepest_zoom(shared: &Shared) -> i32 {
+    shared.archive.max_zoom().map_or(super::buildings::PROVISIONAL_DEEPEST_ZOOM, i32::from)
 }
 
 /// The style's label opacity by zoom, which the label drawers read at frame time.
@@ -230,8 +241,9 @@ pub fn merge_tiles(mut map: Vec<u8>, overview: &[u8]) -> Vec<u8> {
 }
 
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
-    let (mut revision, settings) = shared.settings.lock().expect("not poisoned").clone();
-    let mut parser = parser(&settings, shared.labels);
+    let (mut revision, mut settings) = shared.settings.lock().expect("not poisoned").clone();
+    let mut deepest = deepest_zoom(&shared);
+    let mut parser = parser(&settings, shared.labels, deepest);
     loop {
         let tile = {
             let mut queue = shared.queue.lock().expect("not poisoned");
@@ -246,12 +258,13 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
                 queue = shared.wake.wait(queue).expect("not poisoned");
             }
         };
-        // The settings changed since the last tile: this one is parsed with the new ones.
+        // The settings changed since the last tile, or the archive's header
+        // told its deepest zoom: this one is parsed with the new ones.
         let current = shared.settings.lock().expect("not poisoned").0;
-        if current != revision {
-            let (current, settings) = shared.settings.lock().expect("not poisoned").clone();
-            revision = current;
-            parser = self::parser(&settings, shared.labels);
+        if current != revision || deepest_zoom(&shared) != deepest {
+            (revision, settings) = shared.settings.lock().expect("not poisoned").clone();
+            deepest = deepest_zoom(&shared);
+            parser = self::parser(&settings, shared.labels, deepest);
         }
         let started = std::time::Instant::now();
         let outcome = load(&shared, &parser, tile);

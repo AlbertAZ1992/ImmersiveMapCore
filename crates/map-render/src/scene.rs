@@ -151,6 +151,22 @@ impl Default for GroundFogSettings {
     }
 }
 
+/// The extruded buildings of the flat map (the web's `ExtrusionSettings`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExtrusionSettings {
+    /// The camera zoom the buildings stand from. Infinity draws none.
+    pub buildings_minimum_zoom: f64,
+    /// How long a tile's buildings take to rise out of the ground, from the
+    /// frame they first draw in. Zero stands them up at once.
+    pub rise_seconds: f64,
+}
+
+impl Default for ExtrusionSettings {
+    fn default() -> Self {
+        ExtrusionSettings { buildings_minimum_zoom: 14.0, rise_seconds: 0.6 }
+    }
+}
+
 /// What surrounds the map: the scene group of the map's settings.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSettings {
@@ -160,6 +176,7 @@ pub struct SceneSettings {
     /// The flat map's sky. `MapEngine::set_night` sets the day's or the night's.
     pub fog: FogSettings,
     pub ground_fog: GroundFogSettings,
+    pub extrusion: ExtrusionSettings,
 }
 
 /// The world pass's clear colour: space for as long as the surface is the

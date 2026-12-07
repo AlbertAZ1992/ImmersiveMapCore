@@ -4,9 +4,11 @@
 //! The map's vector tiles on the plane: loaded (`loader`, over `archive`
 //! and `cache`), uploaded (`gpu`), placed in the frame's coverage with
 //! stand-ins while they load (the core's `map_frame::planner`), and drawn
-//! with the web's shaders and in the web's order (`pipelines`, `subsystem`).
+//! with the web's shaders and in the web's order (`pipelines`, `subsystem`),
+//! the buildings standing on them (`buildings`).
 
 pub mod archive;
+pub mod buildings;
 pub mod cache;
 pub mod gpu;
 pub mod loader;

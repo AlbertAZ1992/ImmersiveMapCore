@@ -186,19 +186,19 @@ pub struct FlatTilePipelines {
 /// A grid vertex (`RasterTileGrid`): x, y in tile units.
 const GRID_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 1] = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 }];
 
-fn uniform(binding: u32, visibility: wgpu::ShaderStages, size: u64) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn uniform(binding: u32, visibility: wgpu::ShaderStages, size: u64) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(size) }, count: None }
 }
 
-fn storage(binding: u32, visibility: wgpu::ShaderStages, size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn storage(binding: u32, visibility: wgpu::ShaderStages, size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: size.and_then(wgpu::BufferSize::new) }, count: None }
 }
 
-fn texture(binding: u32, visibility: wgpu::ShaderStages, sample_type: wgpu::TextureSampleType, view_dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn texture(binding: u32, visibility: wgpu::ShaderStages, sample_type: wgpu::TextureSampleType, view_dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false }, count: None }
 }
 
-fn sampler(binding: u32, visibility: wgpu::ShaderStages, kind: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn sampler(binding: u32, visibility: wgpu::ShaderStages, kind: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Sampler(kind), count: None }
 }
 

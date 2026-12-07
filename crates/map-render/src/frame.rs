@@ -37,6 +37,8 @@ pub struct FrameContext<'a> {
     pub time_seconds: f64,
     /// The fog on the flat map's ground, which what stands on it draws with.
     pub ground_fog: crate::ground_fog::GroundFogUniform,
+    /// The fog the buildings draw with: the ground's, or none where it does not veil them (`GroundFogSettings::veils_buildings`).
+    pub building_fog: crate::ground_fog::GroundFogUniform,
 }
 
 /// A feature's drawing, the web's `RenderSubsystem`.

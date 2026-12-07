@@ -27,4 +27,4 @@ pub mod tiles;
 pub use tiles::loader::LabelSettings;
 pub use engine::{EngineError, FrameStats, MapEngine, OVERVIEW_CREDIT, OverviewSettings, TileArchiveLocation, TileSettings};
 pub use map_style::support::{LabelFallbackPolicy, LabelLanguage};
-pub use scene::{AtmosphereSettings, FogSettings, GroundFogSettings, SceneSettings, SpaceSettings, StarfieldSettings};
+pub use scene::{AtmosphereSettings, ExtrusionSettings, FogSettings, GroundFogSettings, SceneSettings, SpaceSettings, StarfieldSettings};

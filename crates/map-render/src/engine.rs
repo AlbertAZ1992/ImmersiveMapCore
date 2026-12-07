@@ -29,6 +29,11 @@
 //! The overview of the globe, when the host hands it over
 //! (`TileSettings::with_overview`), is laid into the tiles of zooms 0 to 7,
 //! and its credit joins the tile source's (`visible_credits`).
+//!
+//! On the plane, from zoom 14 by default, the buildings stand out of the
+//! ground (`tiles::buildings`), rising when they first show; their zoom and
+//! their rise are the scene's (`SceneSettings::extrusion`), and the host
+//! keeps drawing while they rise (`is_fading`).
 
 use map_camera::controller::{CameraPositionError, CameraStateController};
 use map_camera::flight::{CameraFlightAnimator, FlightAltitude, FlightRoute};
@@ -428,7 +433,7 @@ impl MapEngine {
         self.attribution.credits_at_zoom(Some(zoom)).into_iter().map(|credit| credit.text.clone()).collect()
     }
 
-    /// What surrounds the map: space and its stars.
+    /// What surrounds the map: space and its stars, the air, the ground fog, the buildings.
     pub fn scene_settings(&self) -> SceneSettings {
         self.scene.clone()
     }
@@ -437,6 +442,7 @@ impl MapEngine {
     pub fn set_scene_settings(&mut self, scene: SceneSettings) {
         self.starfield.set_settings(&self.gpu.device, &scene);
         self.horizon.set_settings(&scene, rgb(self.map_color));
+        self.flat_tiles.set_extrusion(scene.extrusion);
         self.scene = scene;
     }
 
@@ -517,11 +523,11 @@ impl MapEngine {
         self.flat_tiles.is_loading()
     }
 
-    /// Whether labels are fading in or out: an animation, which the host
-    /// draws at every vsync until it ends (not a little later, as it waits
-    /// on loading tiles).
+    /// Whether labels are fading in or out, or buildings rising out of the
+    /// ground: an animation, which the host draws at every vsync until it
+    /// ends (not a little later, as it waits on loading tiles).
     pub fn is_fading(&self) -> bool {
-        self.flat_tiles.label_settings().is_enabled && self.screen_labels.as_ref().is_some_and(ScreenLabelSubsystem::is_fading)
+        self.flat_tiles.is_rising() || (self.flat_tiles.label_settings().is_enabled && self.screen_labels.as_ref().is_some_and(ScreenLabelSubsystem::is_fading))
     }
 
     /// The drawable changed its size, in device pixels.
@@ -725,7 +731,8 @@ impl MapEngine {
             world_units_per_meter: map_geo::projection::world_units_per_meter(latitude, view.presentation.flat.render_map_size),
             zoom: self.camera.planning_zoom(),
         });
-        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, time_seconds, ground_fog };
+        let building_fog = if self.scene.ground_fog.veils_buildings { ground_fog } else { ground_fog::GroundFogUniform::DISABLED };
+        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, time_seconds, ground_fog, building_fog };
         let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(self.map_color)) };
         // Labels off, no label work at all: the tiles parsed again without them land in their time.
         let labels_enabled = self.flat_tiles.label_settings().is_enabled;

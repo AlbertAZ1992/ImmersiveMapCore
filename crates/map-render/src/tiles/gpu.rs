@@ -5,7 +5,8 @@
 //! arena the core wrote (every GPU-bound array of the tile in one blob, in
 //! the canonical slot order, each span 256-byte aligned) uploaded as one
 //! buffer, and the views the drawers read: the ground, the road buckets and
-//! the bridge overlay, each with its style tables bound as storage.
+//! the bridge overlay, each with its style tables bound as storage, and the
+//! extruded buildings with theirs.
 
 use crate::labels::tile_labels::{LabelRuns, TileLabels};
 use tile_parse::unification::{ARENA_SPAN_ALIGNMENT, ArenaSpan, GroundStyleRun, RUN_FLATTENED, TileArenaMeta};
@@ -93,6 +94,29 @@ impl GpuGeometryLayer {
     }
 }
 
+/// The tile's extruded buildings (`ExtrudedGeometry`): their vertices,
+/// indices and styles in the arena.
+pub struct ExtrudedGeometry {
+    /// Bytes into the arena: the vertices are bound from here, the first vertex 0.
+    pub vertex_offset: u64,
+    pub vertex_byte_count: u64,
+    /// The first index, in elements of `index_format`, and the count.
+    pub first_index: u32,
+    pub index_count: u32,
+    pub index_format: wgpu::IndexFormat,
+    /// The styles, one `vec4f` colour each, bound as storage.
+    pub styles: wgpu::BindGroup,
+    /// Where each quarter's indices start, the last the count: empty for a tile kept whole.
+    pub quarter_index_starts: Vec<u32>,
+}
+
+impl ExtrudedGeometry {
+    /// Whether the tile keeps its buildings by quarters, as a tile coarser than the tileset's deepest zoom does.
+    pub fn by_quarters(&self) -> bool {
+        self.quarter_index_starts.len() == crate::tiles::buildings::QUARTER_COUNT + 1
+    }
+}
+
 pub struct GpuTile {
     pub buffer: wgpu::Buffer,
     pub byte_length: u64,
@@ -100,6 +124,8 @@ pub struct GpuTile {
     /// The road buckets in the arena's order: structure by structure, role by role.
     pub roads: Vec<GpuGeometryLayer>,
     pub bridge_overlay: GpuGeometryLayer,
+    /// `None` for a tile without buildings, or whose spans are not whole extruded vertices (an arena of another format).
+    pub extruded: Option<ExtrudedGeometry>,
     /// The tile's labels: their records, run styles and runs in the arena.
     pub labels: std::sync::Arc<TileLabels>,
 }
@@ -143,7 +169,7 @@ pub struct ArenaMismatch(pub String);
 
 /// Uploads a prepared tile and makes its layers' views. Fails when the
 /// spans do not fit the arena: the tile is then taken as unreadable.
-pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLayout, arena: &[u8], meta: TileArenaMeta) -> Result<GpuTile, ArenaMismatch> {
+pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLayout, extruded_styles_layout: &wgpu::BindGroupLayout, arena: &[u8], meta: TileArenaMeta) -> Result<GpuTile, ArenaMismatch> {
     if meta.spans.len() < GEOMETRY_LAYERS * SPANS_PER_LAYER {
         return Err(ArenaMismatch(format!("{} spans, fewer than the geometry layers' {}", meta.spans.len(), GEOMETRY_LAYERS * SPANS_PER_LAYER)));
     }
@@ -196,6 +222,25 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     let bridge_overlay = layers.pop().expect("the bridge overlay");
     let roads = layers.split_off(1);
     let ground = layers.pop().expect("the ground");
+    // The buildings' three spans follow the geometry layers.
+    let [vertices, indices, styles] = std::array::from_fn(|i| meta.spans[GEOMETRY_LAYERS * SPANS_PER_LAYER + i]);
+    let width = if indices.index_width == Some(2) { 2 } else { 4 };
+    let extruded = (indices.element_count > 0 && styles.byte_count >= 16 && vertices.byte_count as u64 == vertices.element_count as u64 * crate::tiles::buildings::EXTRUDED_VERTEX_STRIDE && indices.byte_offset % width == 0).then(|| ExtrudedGeometry {
+        vertex_offset: vertices.byte_offset as u64,
+        vertex_byte_count: vertices.byte_count as u64,
+        first_index: (indices.byte_offset / width) as u32,
+        index_count: indices.element_count as u32,
+        index_format: if width == 2 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 },
+        styles: device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("extruded styles"),
+            layout: extruded_styles_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buffer, offset: styles.byte_offset as u64, size: wgpu::BufferSize::new(styles.byte_count as u64) }),
+            }],
+        }),
+        quarter_index_starts: meta.building_quarter_index_starts.clone(),
+    });
     let labels = TileLabels::new(buffer.clone(), meta.labels, label_runs);
-    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, labels })
+    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, extruded, labels })
 }

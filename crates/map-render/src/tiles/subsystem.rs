@@ -47,8 +47,10 @@ use map_geo::matrix;
 use tile_parse::unification::{GroundStyleRun, RUN_ALPHA_OPAQUE, RUN_FLATTENED, RUN_LINES_CLASS};
 use wgpu::util::DeviceExt;
 
+use super::buildings::{self, BuildingPipelines, BuildingSource, ExtrusionRise};
 use super::loader::TileStyle;
 use super::pipelines::SphereTileClass;
+use crate::scene::ExtrusionSettings;
 use crate::globe::{self, GlobeFrameConstants, GlobeLight, GlobeLightSettings};
 use map_camera::SurfaceMode;
 use tile_parse::unification::RUN_SPHERE_VEILED;
@@ -214,6 +216,15 @@ struct Source {
     draws_lines: bool,
 }
 
+/// One tile's buildings this frame: the quarters in view, its draw record, its stencil reference.
+#[derive(Debug, Clone, Copy)]
+struct BuildingDraw {
+    tile: TileKey,
+    quarters: u8,
+    instance: u32,
+    stencil: u32,
+}
+
 /// What the tiles did in the last frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TileStats {
@@ -225,6 +236,8 @@ pub struct TileStats {
     /// The targets of the far rings, which the web draws as textures (`raster_size`); dropped ones included.
     pub far_targets: usize,
     pub draws: usize,
+    /// The tiles whose buildings stand in the frame, in view or not.
+    pub buildings: usize,
     /// The labels of the resident tiles: the screen labels' placement records, the road names and the names painted on the map.
     pub labels: usize,
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
@@ -276,6 +289,16 @@ pub struct FlatTilesSubsystem {
 
     placement_draws: Vec<(u32, u32)>,
     draws: Vec<Draw>,
+
+    /// The buildings: their pipeline, the standing frame they draw with,
+    /// the fog they draw in, the relief's empty lifts.
+    building_pipelines: BuildingPipelines,
+    standing_group: wgpu::BindGroup,
+    building_fog_buffer: wgpu::Buffer,
+    empty_lifts: wgpu::BindGroup,
+    extrusion: ExtrusionSettings,
+    rise: ExtrusionRise<buildings::Square>,
+    building_draws: Vec<BuildingDraw>,
     /// Where the roads' draws start in `draws`.
     roads_start: usize,
     stats: TileStats,
@@ -467,6 +490,28 @@ impl FlatTilesSubsystem {
         });
         let draws_buffer = draws_buffer(device, 1024);
         let draws_group = draws_group(device, &pipelines.draw_layout, &draws_buffer);
+        // The buildings' frame: the tiles' camera and ground fog, a fog of
+        // their own, the shadows as the ground has them, the trees' frame
+        // (zero until the trees are drawn).
+        let building_pipelines = BuildingPipelines::new(device, formats, &pipelines.draw_layout);
+        let building_fog_buffer = zeroed_uniform(device, "building fog", pipelines::GROUND_FOG_BYTES);
+        let tree_frame_buffer = zeroed_uniform(device, "tree frame", buildings::TREE_FRAME_BYTES);
+        let standing_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("standing frame"),
+            layout: &building_pipelines.standing_frame_layout,
+            entries: &[
+                buffer(0, &camera_buffer),
+                buffer(1, &building_fog_buffer),
+                buffer(2, &shadow_buffer),
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&shadow_map) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&comparison) },
+                buffer(5, &fog_buffer),
+                buffer(6, &tree_frame_buffer),
+            ],
+        });
+        let no_lifts = device.create_buffer(&wgpu::BufferDescriptor { label: Some("building lifts empty"), size: 4, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let lift_uniform = zeroed_uniform(device, "building lift", buildings::BUILDING_LIFT_UNIFORM_BYTES);
+        let empty_lifts = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("building lifts empty"), layout: &building_pipelines.lifts_layout, entries: &[buffer(0, &no_lifts), buffer(1, &lift_uniform)] });
         FlatTilesSubsystem {
             device: device.clone(),
             label_sources: None,
@@ -497,6 +542,13 @@ impl FlatTilesSubsystem {
             records: Vec::new(),
             placement_draws: Vec::new(),
             draws: Vec::new(),
+            building_pipelines,
+            standing_group,
+            building_fog_buffer,
+            empty_lifts,
+            extrusion: ExtrusionSettings::default(),
+            rise: ExtrusionRise::new(),
+            building_draws: Vec::new(),
             roads_start: 0,
             stats: TileStats::default(),
         }
@@ -521,6 +573,16 @@ impl FlatTilesSubsystem {
     /// Parses the tiles in `style` from now on, keeping the ones held as
     /// stale stand-ins until the new ones land. Nothing happens when the
     /// style is the one the tiles are in.
+    /// The buildings' zoom and rise.
+    pub fn set_extrusion(&mut self, extrusion: ExtrusionSettings) {
+        self.extrusion = extrusion;
+    }
+
+    /// Whether buildings are rising out of the ground: an animation, frames keep coming until it ends.
+    pub fn is_rising(&self) -> bool {
+        self.rise.is_animating()
+    }
+
     pub fn set_style(&mut self, style: TileStyle) {
         let settings = ParseSettings { style, ..self.loader.parse_settings() };
         self.set_parse_settings(settings);
@@ -572,7 +634,7 @@ impl FlatTilesSubsystem {
                 continue;
             }
             match landed.outcome {
-                Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &prepared.arena, prepared.meta) {
+                Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &self.building_pipelines.styles_layout, &prepared.arena, prepared.meta) {
                     Ok(gpu) => {
                         self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale });
                         self.failed.remove(&tile_key);
@@ -776,6 +838,84 @@ impl FlatTilesSubsystem {
             let count = self.layer(source, LayerRef::Bridge).map_or(0, |layer| layer.index_count);
             if count > 0 {
                 self.draw_layer(context, source, LayerRef::Bridge, FlatTileClass::Lines, depth_rank::depth_offset(depth_rank::BRIDGE_OVERLAY_BAND), &[(0, count)], 1.0);
+            }
+        }
+    }
+
+    /// The buildings of the frame's placements on the plane (`BuildingExtrusionSubsystem.update`):
+    /// the building coverage from the draw zoom on, each tile's rise in its
+    /// record's z scale, the quarters in the camera's view. None off the
+    /// buildings' zoom, and the rise forgets them.
+    fn record_buildings(&mut self, context: &FrameContext, placements: &[Placement]) {
+        self.building_draws.clear();
+        let is_raised = !self.sphere && context.planning_zoom >= self.extrusion.buildings_minimum_zoom;
+        let deepest = self.loader.max_zoom().map_or(buildings::PROVISIONAL_DEEPEST_ZOOM, i32::from);
+        let floor = buildings::minimum_draw_zoom(self.extrusion.buildings_minimum_zoom, deepest);
+        let sources: Vec<BuildingSource> = if is_raised {
+            placements
+                .iter()
+                .filter_map(|placement| {
+                    let gpu = self.resident.get(&key(placement.source))?.gpu.as_ref()?;
+                    Some(BuildingSource { tile: placement.source, wrap: placement.place_in.wrap, by_quarters: gpu.extruded.as_ref().is_some_and(|extruded| extruded.by_quarters()) })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let planned = buildings::plan(&sources, floor);
+        let keys: Vec<buildings::Square> = planned.iter().map(|placement| buildings::square(placement.tile, placement.wrap)).collect();
+        // A tile taking over the ground of standing buildings keeps their height.
+        self.rise.advance(&keys, context.time_seconds, self.extrusion.rise_seconds, buildings::squares_overlap);
+        let flat = &context.view.presentation.flat;
+        // World units per metre along z for the depth cue: the tile zoom
+        // cancels between the vertices' metres and the tile's matrix (the
+        // style's anchor zoom of 16), so one constant serves every tile.
+        let meters_to_world_z = (flat.render_map_size / (4096.0 * 65536.0)) as f32;
+        let ceiling = buildings::standing_ceiling(flat.render_map_size);
+        for placement in planned {
+            let Some(extruded) = self.resident.get(&key(placement.tile)).and_then(|resident| resident.gpu.as_ref()).and_then(|gpu| gpu.extruded.as_ref()) else {
+                continue;
+            };
+            let [ox, oy, size] = flat.tile_origin_and_size(placement.tile.x, placement.tile.y, placement.tile.z, placement.wrap);
+            let quarters = buildings::visible_quarters(&context.view.camera.projection_view, ox, oy, size, ceiling, placement.quarters, extruded.by_quarters());
+            // Kept off zero while the tile draws: the roofs' normals come out of the scaled matrix.
+            let height_scale = self.rise.height_scale(&buildings::square(placement.tile, placement.wrap), context.time_seconds).max(0.001);
+            if quarters == 0 {
+                continue;
+            }
+            let scale = (size / 4096.0) as f32;
+            let z_scale = scale * height_scale as f32;
+            let values: [f32; 20] = [scale, 0.0, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, z_scale, 0.0, ox as f32, oy as f32, 0.0, 1.0, meters_to_world_z, z_scale, 0.0, 0.0];
+            let instance = (self.records.len() as u64 / pipelines::TILE_DRAW_BYTES) as u32;
+            for value in values {
+                self.records.extend_from_slice(&value.to_le_bytes());
+            }
+            self.building_draws.push(BuildingDraw { tile: key(placement.tile), quarters, instance, stencil: stencil::reference(placement.tile.z) | stencil::SURFACE_MASK_BIT });
+        }
+        self.stats.buildings = keys.len();
+    }
+
+    /// The buildings into the world pass, one draw a run of quarters, back faces culled.
+    fn encode_buildings(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.building_draws.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.building_pipelines.building);
+        pass.set_bind_group(0, &self.standing_group, &[]);
+        pass.set_bind_group(1, &self.draws_group, &[]);
+        pass.set_bind_group(3, &self.empty_lifts, &[]);
+        for draw in &self.building_draws {
+            let Some(gpu) = self.resident.get(&draw.tile).and_then(|resident| resident.gpu.as_ref()) else { continue };
+            let Some(extruded) = &gpu.extruded else { continue };
+            pass.set_bind_group(2, &extruded.styles, &[]);
+            pass.set_stencil_reference(draw.stencil);
+            pass.set_vertex_buffer(0, gpu.buffer.slice(extruded.vertex_offset..extruded.vertex_offset + extruded.vertex_byte_count));
+            pass.set_index_buffer(gpu.buffer.slice(..), extruded.index_format);
+            for (start, end) in buildings::quarter_runs(&extruded.quarter_index_starts, (0, extruded.index_count), draw.quarters) {
+                let end = end.min(extruded.index_count);
+                if end > start {
+                    pass.draw_indexed(extruded.first_index + start..extruded.first_index + end, 0, draw.instance..draw.instance + 1);
+                }
             }
         }
     }
@@ -1032,7 +1172,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
     }
 
     fn layers(&self) -> &'static [RenderLayer] {
-        &[RenderLayer::PlacementStencil, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads, RenderLayer::GlobeVectorSurface, RenderLayer::GlobeCap]
+        &[RenderLayer::PlacementStencil, RenderLayer::BuildingExtrusion, RenderLayer::FlatMapSurface, RenderLayer::FlatMapRoads, RenderLayer::GlobeVectorSurface, RenderLayer::GlobeCap]
     }
 
     fn update(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
@@ -1092,13 +1232,14 @@ impl RenderSubsystem for FlatTilesSubsystem {
             self.sphere_draws.clear();
             self.record_draws(context, &placements);
         }
+        self.record_buildings(context, &placements);
         if let Some(shared) = &self.label_sources {
             let sources = label_sources(&placements, |tile| self.resident.get(&key(tile)).and_then(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.clone()));
             *shared.lock().expect("the label sources") = sources;
         }
         self.stats.placements = placements.len();
         self.stats.far_targets = far_targets;
-        self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len();
+        self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len() + self.building_draws.len();
         self.stats.loading = self.loader.is_busy();
         self.previous = placements;
 
@@ -1109,6 +1250,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
         }
         queue.write_buffer(&self.camera_buffer, 0, &camera);
         queue.write_buffer(&self.fog_buffer, 0, &context.ground_fog.bytes());
+        queue.write_buffer(&self.building_fog_buffer, 0, &context.building_fog.bytes());
         // The globe: its matrices under the camera the GPU draws with, the
         // sun at the camera's own zoom faded by the semantic transition, and
         // the hand-over of its look to the plane's at the geometry's.
@@ -1146,6 +1288,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
                     pass.draw(0..6, instance..instance + 1);
                 }
             }
+            RenderLayer::BuildingExtrusion => self.encode_buildings(pass),
             RenderLayer::FlatMapSurface => self.encode_draws(pass, &self.draws[..self.roads_start]),
             RenderLayer::FlatMapRoads => self.encode_draws(pass, &self.draws[self.roads_start..]),
             _ => {}

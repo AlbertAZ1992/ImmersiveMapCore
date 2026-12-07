@@ -803,3 +803,47 @@ fn the_labels_go_off_and_change_their_language() {
     assert!(russian_diff > 1000, "the Russian names are drawn: {russian_diff}");
     assert!(again_diff * 20 < russian_diff, "English again draws as before: {again_diff}");
 }
+
+#[test]
+fn the_buildings_stand_on_the_plane_from_their_zoom() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the building test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine() else { return };
+    starless(&mut engine);
+    // Red Square tilted, the Kremlin and Kitay-gorod in view.
+    engine.set_camera_position(55.7539, 37.6208, 15.6, 0.5, 0.9).expect("Moscow");
+    let standing = frame_with_tiles(&mut engine);
+    let standing_pixels = engine.read_pixels().expect("offscreen");
+    keep_frame(&standing_pixels, 1080, 1920, "buildings-moscow");
+    assert!(standing.tile_stats.buildings > 0, "{standing:?}");
+    assert!(!engine.is_fading(), "risen");
+
+    // Off: the same frame without them.
+    let mut scene = engine.scene_settings();
+    scene.extrusion.buildings_minimum_zoom = f64::INFINITY;
+    engine.set_scene_settings(scene);
+    let flat = frame_with_tiles(&mut engine);
+    let flat_pixels = engine.read_pixels().expect("offscreen");
+    assert_eq!(flat.tile_stats.buildings, 0, "{flat:?}");
+    let differing = standing_pixels.chunks(4).zip(flat_pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    eprintln!("pixels the buildings change: {differing}");
+    assert!(differing > 50_000, "the buildings stand: {differing}");
+
+    // On again, they rise over the rise's time and stand as before.
+    let mut scene = engine.scene_settings();
+    scene.extrusion = map_render::ExtrusionSettings::default();
+    engine.set_scene_settings(scene);
+    validated_frame(&mut engine);
+    assert!(engine.is_fading(), "rising");
+    frame_with_tiles(&mut engine);
+    let again = engine.read_pixels().expect("offscreen");
+    let again_differing = standing_pixels.chunks(4).zip(again.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(again_differing * 50 < differing, "they stand as before: {again_differing}");
+
+    // Below their zoom, none.
+    engine.set_camera_position(55.7539, 37.6208, 13.5, 0.5, 0.9).expect("farther");
+    let far = frame_with_tiles(&mut engine);
+    assert_eq!(far.tile_stats.buildings, 0, "{far:?}");
+}
