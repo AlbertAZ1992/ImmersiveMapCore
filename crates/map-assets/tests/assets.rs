@@ -88,6 +88,44 @@ fn the_overview_is_a_pmtiles_archive_of_zooms_0_to_7() {
 }
 
 #[test]
+fn the_tree_model_is_the_file_its_readme_records() {
+    assert_recorded(include_str!("../trees/README.md"), &map_assets::TREE_MODEL);
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> usize {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes")) as usize
+}
+
+/// The tables the README describes: the header, one entry a level, each
+/// level's geometry 256-aligned within the file, every index a vertex of
+/// its level, whole triangles.
+#[test]
+fn the_tree_model_has_the_format_its_readme_describes() {
+    let bytes = map_assets::TREE_MODEL.bytes;
+    assert_eq!(&bytes[..4], b"IMTR");
+    assert_eq!(u32_at(bytes, 4), 1, "format version");
+    let levels = u32_at(bytes, 8);
+    let height = f32::from_le_bytes(bytes[12..16].try_into().expect("four bytes"));
+    let radius = f32::from_le_bytes(bytes[16..20].try_into().expect("four bytes"));
+    assert_eq!((format!("{height:.2}"), format!("{radius:.2}")), ("8.08".to_owned(), "3.66".to_owned()));
+    let mut counts = Vec::new();
+    for level in 0..levels {
+        let entry = 24 + 16 * level;
+        let (vertex_offset, vertex_count, index_offset, index_count) = (u32_at(bytes, entry), u32_at(bytes, entry + 4), u32_at(bytes, entry + 8), u32_at(bytes, entry + 12));
+        assert_eq!((vertex_offset % 256, index_offset % 256), (0, 0), "level {level} is 256-aligned");
+        assert!(vertex_offset >= 24 + 16 * levels && vertex_offset + 20 * vertex_count <= bytes.len(), "level {level}'s vertices lie within the file");
+        assert!(index_offset + 2 * index_count <= bytes.len(), "level {level}'s indices lie within the file");
+        assert_eq!(index_count % 3, 0, "level {level} is whole triangles");
+        let (indices, []) = bytes[index_offset..index_offset + 2 * index_count].as_chunks::<2>() else { unreachable!("an even count of bytes") };
+        for index in indices {
+            assert!((u16::from_le_bytes(*index) as usize) < vertex_count, "level {level}'s indices name its vertices");
+        }
+        counts.push((vertex_count, index_count));
+    }
+    assert_eq!(counts, [(199, 1116), (79, 396)]);
+}
+
+#[test]
 fn every_asset_has_its_own_name() {
     let mut names: Vec<_> = map_assets::ASSETS.iter().map(|asset| asset.name).collect();
     names.sort_unstable();

@@ -5,8 +5,10 @@
 //! shaders are in `map-shaders`: whatever more than one port reads lives
 //! here: the overview archive of the globe ([`OVERVIEW`]), and the images
 //! the labels are drawn from ([`TEXT_ATLAS`] and [`THIN_TEXT_ATLAS`] with
-//! their metrics, [`POI_SPRITES`] with its layout). Where the files live,
-//! their bake lives too: `overview/bake`, `labels/bake`.
+//! their metrics, [`POI_SPRITES`] with its layout), and the tree the woods
+//! and the parks stand ([`TREE_MODEL`]). Where the files live, their bake
+//! lives too: `overview/bake`, `labels/bake`; the tree was made once and has
+//! none.
 //!
 //! The renderers do not depend on this crate: a host hands them the bytes
 //! (the native renderer's `TileSettings::overview_archive`), so no library
@@ -65,5 +67,10 @@ pub static POI_SPRITES: Asset = Asset { name: "poi_sprites.webp", bytes: include
 /// The layout of [`POI_SPRITES`] and the Maki icon in each cell, as JSON.
 pub static POI_SPRITES_LAYOUT: Asset = Asset { name: "poi_sprites.json", bytes: include_bytes!("../labels/poi_sprites.json") };
 
+/// The tree the woods and the parks stand, instanced over every tile's
+/// trees: two levels of detail in the form the GPU reads, loaded into one
+/// buffer as it is (the format: `trees/README.md`). Made once, with no bake.
+pub static TREE_MODEL: Asset = Asset { name: "tree_broadleaf.immtree", bytes: include_bytes!("../trees/tree_broadleaf.immtree") };
+
 /// Every asset, the list a port's sync writes.
-pub static ASSETS: &[Asset] = &[OVERVIEW, TEXT_ATLAS, TEXT_ATLAS_METRICS, THIN_TEXT_ATLAS, THIN_TEXT_ATLAS_METRICS, POI_SPRITES, POI_SPRITES_LAYOUT];
+pub static ASSETS: &[Asset] = &[OVERVIEW, TEXT_ATLAS, TEXT_ATLAS_METRICS, THIN_TEXT_ATLAS, THIN_TEXT_ATLAS_METRICS, POI_SPRITES, POI_SPRITES_LAYOUT, TREE_MODEL];
