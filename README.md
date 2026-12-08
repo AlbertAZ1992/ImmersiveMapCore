@@ -22,7 +22,7 @@ It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb)
 | `model-tile` | The model tile's format, read and written. |
 | `map-frame` | The per-frame logic: the tile placement planner, the label collision solve, the pin collision layout, the tile grid's frame. |
 | `map-worker` | What a host's worker runs: the tile parse as the settings configure it, the decode of a model tile. |
-| `map-render` | The native renderer: the tiles loaded from a PMTiles archive (a file, or HTTP range requests with a cache on disk), parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`: the ground and the roads, the labels, the buildings. A host hands it a surface and the gestures. Not built for WebAssembly. |
+| `map-render` | The native renderer: the tiles loaded by address, the hosted ones by default, or from a PMTiles archive (a file, or HTTP range requests), with a cache on disk, parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`: the ground and the roads, the labels, the buildings. A host hands it a surface and the gestures. Not built for WebAssembly. |
 | `map-shaders` | The map's WGSL shaders, the one copy the web and the native renderer read, and the rule that puts a module together from the files it requires. |
 | `map-assets` | The files the ports read that are not code, one copy each: the overview archive of the globe, laid into the tiles of zooms 0 to 7, the label atlases and the POI sprites, and the tree model. |
 
