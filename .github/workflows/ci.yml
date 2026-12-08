@@ -1,0 +1,119 @@
+# Every push to main and every pull request is checked. A tag v* is checked
+# the same way and then published as a GitHub release. The hosts pin the core
+# by commit or tag, so the release carries no files of its own.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to a pull request stops the older run. On main every commit
+# gets its own result, since a host may pin any of them.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}-${{ github.ref_type }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Pinned, so a new Rust's new lints do not fail a commit that changed nothing.
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Clippy and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The runner has no GPU: Mesa's lavapipe draws map-render's frames on
+      # the CPU, through Vulkan as on a device.
+      - name: Software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+
+      - name: Tests
+        shell: bash
+        run: cargo test --workspace --locked -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      # The GPU tests pass when they find no adapter. Here that is a failure:
+      # a run that drew nothing must not be green. The tests that read real
+      # tiles do skip, there are no fixtures here.
+      - name: The GPU tests ran
+        shell: bash
+        run: |
+          if grep "no GPU adapter" "$RUNNER_TEMP/tests.log"; then
+            echo "::error::The GPU tests were skipped: no Vulkan adapter on the runner."
+            exit 1
+          fi
+
+  wasm:
+    name: Check for WebAssembly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --workspace --exclude map-render --target wasm32-unknown-unknown --locked
+
+  android:
+    name: Clippy for Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target aarch64-linux-android
+          rustup default "$RUST_VERSION"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      # With the NDK of the runner's image (ANDROID_NDK_HOME).
+      - name: Clippy
+        run: cargo ndk -t arm64-v8a --platform 29 clippy --workspace --all-targets --locked -- -D warnings
+
+  release:
+    name: Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, wasm, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
