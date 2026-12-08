@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! A PMTiles archive of vector tiles, read in byte ranges: over HTTP for
-//! the hosted archive (the web's `archive-client.ts`), or from a file on
+//! an archive on a host (the web's `archive-client.ts`), or from a file on
 //! disk for the tests and an app that ships its own. The core's `pmtiles`
 //! walks the directories; this fetches the ranges it names and inflates them.
 //! Every call may come from any loader thread: the directories are shared
@@ -49,6 +49,12 @@ pub trait ByteRanges: Send + Sync {
     fn version(&self) -> String;
 }
 
+/// The HTTP client the tiles are fetched with, a connection kept for each of the loader's threads.
+pub(super) fn http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).max_idle_connections_per_host(4).user_agent("ImmersiveMap-Android").build();
+    config.into()
+}
+
 /// An archive over HTTP range requests.
 pub struct HttpRanges {
     url: String,
@@ -59,8 +65,7 @@ pub struct HttpRanges {
 
 impl HttpRanges {
     pub fn new(url: impl Into<String>) -> HttpRanges {
-        let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).user_agent("ImmersiveMap-Android").build();
-        HttpRanges { url: url.into(), agent: config.into(), etag: Mutex::new(None) }
+        HttpRanges { url: url.into(), agent: http_agent(), etag: Mutex::new(None) }
     }
 }
 

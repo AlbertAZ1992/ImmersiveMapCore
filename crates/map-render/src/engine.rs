@@ -57,12 +57,19 @@ use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
 use map_style::style::{Attribution, AttributionCredit};
 
-use crate::tiles::archive::{Archive, ByteRanges, FileRanges, HttpRanges, MemoryRanges};
+use crate::tiles::archive::{Archive, FileRanges, HttpRanges, MemoryRanges};
 use crate::tiles::cache::DiskCache;
 use crate::tiles::loader::{LabelSettings, ParseSettings, TileLoader, TileStyle};
+use crate::tiles::source::{TileAddresses, TileSource};
 use crate::tiles::subsystem::{FlatTilesSubsystem, TileStats};
 
-/// The hosted archive the web's map reads by default (`ImmersiveMapTilesService.tileArchiveURL`).
+/// The hosted tiles by address, which the map reads by default
+/// (`ImmersiveMapTilesService.tileURLTemplate`). The planet's date is in it:
+/// a tile never changes under its address, and the CDN keeps it for good.
+pub const HOSTED_TILE_TEMPLATE: &str = "https://tiles.immersivemap.dev/20260922/{z}/{x}/{y}.mvt";
+/// The deepest zoom of the hosted tiles.
+pub const HOSTED_MAX_ZOOM: u8 = 15;
+/// The same planet as one archive (`ImmersiveMapTilesService.tileArchiveURL`).
 pub const HOSTED_TILE_ARCHIVE: &str = "https://tiles.immersivemap.dev/20260922.pmtiles";
 /// The credit the hosted archive's tiles require: OpenStreetMap data, under
 /// the ODbL (`ImmersiveMapTilesService.attribution`).
@@ -80,6 +87,9 @@ const DISK_CACHE_BYTES: u64 = 256 << 20;
 /// Where the vector tiles come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TileArchiveLocation {
+    /// Tiles by address over HTTP: a URL with `{z}`, `{x}` and `{y}` in it,
+    /// and the deepest zoom there are tiles at.
+    Addresses { template: String, max_zoom: u8 },
     /// A PMTiles archive over HTTP range requests.
     Url(String),
     /// A PMTiles archive on disk.
@@ -106,7 +116,7 @@ impl Default for OverviewSettings {
     }
 }
 
-/// The map's tiles: the archive, a folder for the cache of fetched tiles,
+/// The map's tiles: where they come from, a folder for the cache of fetched tiles,
 /// and the overview laid into them.
 #[derive(Clone, PartialEq)]
 pub struct TileSettings {
@@ -145,9 +155,9 @@ impl std::fmt::Debug for TileSettings {
 }
 
 impl TileSettings {
-    /// The hosted archive, its tiles kept under `cache_dir`, with no overview.
+    /// The hosted tiles, kept under `cache_dir`, with no overview.
     pub fn hosted(cache_dir: Option<std::path::PathBuf>) -> TileSettings {
-        TileSettings { archive: TileArchiveLocation::Url(HOSTED_TILE_ARCHIVE.to_owned()), cache_dir, loader_threads: None, overview_archive: None, overview: OverviewSettings::default(), label_images: None, attribution: hosted_attribution() }
+        TileSettings { archive: TileArchiveLocation::Addresses { template: HOSTED_TILE_TEMPLATE.to_owned(), max_zoom: HOSTED_MAX_ZOOM }, cache_dir, loader_threads: None, overview_archive: None, overview: OverviewSettings::default(), label_images: None, attribution: hosted_attribution() }
     }
 
     /// The same tiles with the overview the host ships laid in.
@@ -180,15 +190,15 @@ impl TileSettings {
 
     /// The tiles' loader, the labels laid out when `labels` says.
     fn loader(&self, labels: bool) -> TileLoader {
-        let ranges: Box<dyn ByteRanges> = match &self.archive {
-            TileArchiveLocation::Url(url) => Box::new(HttpRanges::new(url.clone())),
-            TileArchiveLocation::File(path) => Box::new(FileRanges::new(path.clone())),
+        let source = match &self.archive {
+            TileArchiveLocation::Addresses { template, max_zoom } => TileSource::Addresses(TileAddresses::new(template.clone(), *max_zoom)),
+            TileArchiveLocation::Url(url) => TileSource::Archive(Box::new(Archive::new(Box::new(HttpRanges::new(url.clone()))))),
+            TileArchiveLocation::File(path) => TileSource::Archive(Box::new(Archive::new(Box::new(FileRanges::new(path.clone()))))),
         };
-        let archive = Archive::new(ranges);
-        // Named by the archive's identity alone: made without the network, read offline.
-        let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &archive.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
+        // Named by the source's identity alone: made without the network, read offline.
+        let cache = self.cache_dir.as_ref().and_then(|dir| DiskCache::open(dir, &source.identity(), DISK_CACHE_BYTES).map_err(|why| log::warn!("no tile cache in {}: {why}", dir.display())).ok());
         let overview = self.overview_archive.as_ref().filter(|_| self.overview.is_enabled).map(|bytes| Archive::new(Box::new(MemoryRanges::new("overview", bytes.clone()))));
-        TileLoader::new(archive, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), ParseSettings { style: TileStyle::Day, labels: LabelSettings::new() }, labels)
+        TileLoader::new(source, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), ParseSettings { style: TileStyle::Day, labels: LabelSettings::new() }, labels)
     }
 }
 /// The style's map colour (`BaseColors::map`, the land's): what shows

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The tile loader: threads that take the tiles the frame wants, finest
-//! need first, read each from the disk cache or the archive, and parse it
+//! need first, read each from the disk cache or the tile source, and parse it
 //! with the core (`tile_parse`) into the arena the GPU takes. The web's
 //! `tile-loader.ts` with its workers; here the workers are threads that
 //! call the core directly. The render thread hands over what it wants with
@@ -43,6 +43,7 @@ use tile_parse::unification::TileArenaMeta;
 
 use super::archive::{Archive, ArchiveError};
 use super::cache::DiskCache;
+use super::source::TileSource;
 
 /// A tile as `HashSet`s key it.
 pub type TileKey = (i32, i32, i32);
@@ -59,7 +60,7 @@ pub struct Prepared {
 
 pub enum Outcome {
     Ready(Box<Prepared>),
-    /// The archive has no such tile.
+    /// The source has no such tile.
     Missing,
     Failed(ArchiveError),
 }
@@ -126,7 +127,7 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
-    archive: Archive,
+    source: TileSource,
     /// The overview laid into the tiles of its zooms (`TileSettings::overview_archive`).
     overview: Option<Archive>,
     /// Whether an unreadable overview was logged: once, then the map draws without it.
@@ -170,10 +171,11 @@ fn parser(settings: &ParseSettings, labels: bool, deepest_zoom: i32) -> TileMvtP
     TileMvtParser::new(runtime, decisions, options)
 }
 
-/// The tileset's deepest zoom: the archive's once its header is read, the
-/// tiles service's until then (a tile read from the disk cache reads no header).
+/// The tileset's deepest zoom: the source's, an archive's once its header is
+/// read, the tiles service's until then (a tile read from the disk cache
+/// reads no header).
 fn deepest_zoom(shared: &Shared) -> i32 {
-    shared.archive.max_zoom().map_or(super::buildings::PROVISIONAL_DEEPEST_ZOOM, i32::from)
+    shared.source.max_zoom().map_or(super::buildings::PROVISIONAL_DEEPEST_ZOOM, i32::from)
 }
 
 /// The style's label opacity by zoom, which the label drawers read at frame time.
@@ -191,11 +193,11 @@ fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
     };
     let mvt = match shared.cache.as_ref().and_then(|cache| cache.get(tile)) {
         Some(bytes) => bytes,
-        None => match shared.archive.tile(z, x, y) {
+        None => match shared.source.tile(z, x, y) {
             Ok(Some(bytes)) => {
                 if let Some(cache) = &shared.cache {
                     // The header is read now: a cache of an older upload is emptied before it is written to.
-                    shared.cache_checked.call_once(|| cache.check_version(&shared.archive.version()));
+                    shared.cache_checked.call_once(|| cache.check_version(&shared.source.version()));
                 }
                 if let Some(cache) = &shared.cache {
                     cache.put(tile, &bytes);
@@ -278,14 +280,14 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 }
 
 impl TileLoader {
-    /// A loader over an archive, with the overview laid in and a disk cache
+    /// A loader over a tile source, with the overview laid in and a disk cache
     /// when there are, on `threads` threads, parsing with `settings`, the
     /// labels laid out when `labels` (their images are there) and the settings say.
-    pub fn new(archive: Archive, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, settings: ParseSettings, labels: bool) -> TileLoader {
+    pub fn new(source: TileSource, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, settings: ParseSettings, labels: bool) -> TileLoader {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
             wake: Condvar::new(),
-            archive,
+            source,
             overview,
             overview_warned: std::sync::Once::new(),
             cache,
@@ -372,9 +374,9 @@ impl TileLoader {
         landed
     }
 
-    /// The archive's deepest zoom, once a worker has read its header.
+    /// The source's deepest zoom: an archive's once a worker has read its header.
     pub fn max_zoom(&self) -> Option<u8> {
-        self.shared.archive.max_zoom()
+        self.shared.source.max_zoom()
     }
 }
 
