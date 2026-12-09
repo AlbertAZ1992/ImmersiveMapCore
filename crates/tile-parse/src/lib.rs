@@ -11,6 +11,7 @@
 //! (y north) at exactly one named point per geometry kind.
 
 pub mod buildings;
+pub mod commercial_zones;
 pub mod coordinate_space;
 pub mod geom;
 pub mod ground;

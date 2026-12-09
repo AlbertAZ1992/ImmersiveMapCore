@@ -6,7 +6,7 @@
 
 use crate::schema::FeatureFacts;
 use crate::style::default::ProtomapsBasemapDefaultMapStyle;
-use crate::style::{ExtrusionStyle, FeatureStyle, FillStyle};
+use crate::style::{ExtrusionStyle, FeatureStyle, FillStyle, ZoomFade};
 
 impl ProtomapsBasemapDefaultMapStyle {
     /// The height, in metres, of a building the tile states no height for.
@@ -64,9 +64,20 @@ impl ProtomapsBasemapDefaultMapStyle {
             {
                 return FeatureStyle::Fill(FillStyle::new(42, layers.civic));
             }
-            // The same fill an extrusion draws under itself, and nothing
-            // rises: how buildings draw on the globe, now on the plane too.
-            return FeatureStyle::Fill(FillStyle::new(40, features.building_fill_color));
+            // Subtle translucent 2D building footprints (`alpha < 0.55`, used by
+            // Atlas / Watercolor / Wash / Ink / Paper) fade in smoothly at street
+            // zoom (`14.0..14.6` camera zoom ≈ Mapbox `14.65..15.25`) so city-wide
+            // overviews stay pure crisp white + golden commercial blocks while
+            // close-in street views reveal architectural footprints like Mapbox Standard.
+            let fade = if features.building_fill_color[3] < 0.7 && self.theme.layers.land[0] > 0.5 {
+                ZoomFade::fade_in(14.0, 14.6)
+            } else {
+                ZoomFade::NONE
+            };
+            return FeatureStyle::Fill(FillStyle {
+                zoom_fade: fade,
+                ..FillStyle::new(40, features.building_fill_color)
+            });
         }
         FeatureStyle::Extrusion(ExtrusionStyle {
             height_scale: 8.0 * features.building_height_scale.max(0.0),

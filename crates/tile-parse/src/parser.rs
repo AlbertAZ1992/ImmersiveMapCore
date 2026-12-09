@@ -130,32 +130,39 @@ impl TileMvtParser {
         let mut candidates: Vec<BuildingExtrusionCandidate> = Vec::new();
         // The ids of the building outlines the tile carries, raised or not.
         let mut outline_ids: HashSet<u64> = HashSet::new();
-        for layer in prepare_layers(decoded, tile, &self.style) {
-            let parts = r.buildings.part_info(&layer);
-            let roads = RoadLayerContext::build(&layer, tile);
+        let prepared_layers = prepare_layers(decoded, tile, &self.style);
+        for layer in &prepared_layers {
+            let parts = r.buildings.part_info(layer);
+            let roads = RoadLayerContext::build(layer, tile);
             for (index, f) in layer.features.iter().enumerate() {
                 match (&f.style, f.feature.geometry_type) {
                     (FeatureStyle::Hidden, _) => {}
                     (_, GeometryType::Polygon) => {
-                        self.read_polygons(&r, &layer, index, &parts, tile, &mut parse_polygon, &mut candidates, &mut outline_ids, &mut result);
+                        self.read_polygons(&r, layer, index, &parts, tile, &mut parse_polygon, &mut candidates, &mut outline_ids, &mut result);
                     }
                     (style, GeometryType::LineString) => {
                         if let FeatureStyle::Road(road) = style {
                             r.trees.collect_road(&layer.geometry.lines(&f.feature), road, tile, &mut result);
                         }
-                        r.lines.read(&layer, index, tile, &roads, &mut result);
+                        r.lines.read(layer, index, tile, &roads, &mut result);
                     }
                     (FeatureStyle::Tree(tree), GeometryType::Point) => {
                         // A mapped tree stands where it is, labels or not.
                         r.trees.collect_points(&layer.geometry.points(&f.feature), tree, tile, &mut result);
                     }
                     (FeatureStyle::PointLabel(label), GeometryType::Point) if self.options.labels_enabled => {
-                        r.labels.read(&layer, index, label, tile, &mut result);
+                        r.labels.read(layer, index, label, tile, &mut result);
                     }
                     _ => {}
                 }
             }
         }
+        crate::commercial_zones::append_synthesized_commercial_zones(
+            &prepared_layers,
+            tile,
+            &self.style,
+            &mut result,
+        );
         if self.options.labels_enabled {
             r.lines.append_route_shield_labels(tile, &mut result);
             r.labels.append_low_zoom_water_labels(tile, &mut result);
