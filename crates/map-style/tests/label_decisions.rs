@@ -440,5 +440,5 @@ fn the_style_fingerprint_is_the_map_style_fingerprint() {
     let one = VectorTileMapStyle::with_basemap_schema(std::sync::Arc::new(BasicVectorTileStyle::new(1)));
     let two = VectorTileMapStyle::with_basemap_schema(std::sync::Arc::new(BasicVectorTileStyle::new(2)));
     assert_ne!(one.configuration_fingerprint(), two.configuration_fingerprint());
-    assert_eq!(one.configuration_fingerprint(), (4u64 << 32) | 1);
+    assert_eq!(one.configuration_fingerprint(), (5u64 << 32) | 1);
 }

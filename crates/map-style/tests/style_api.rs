@@ -325,7 +325,7 @@ fn the_runtime_asks_the_built_in_style() {
     assert_eq!(runtime.background_style(Tile::new(0, 0, 3)).key(), 1);
     assert_eq!(
         runtime.prepared_tile_style_revision(),
-        4u32.wrapping_mul(31).wrapping_add(ProtomapsBasemapDefaultMapStyle::default().cache_fingerprint())
+        5u32.wrapping_mul(31).wrapping_add(ProtomapsBasemapDefaultMapStyle::default().cache_fingerprint())
     );
 }
 

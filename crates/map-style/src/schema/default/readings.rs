@@ -20,6 +20,9 @@ const ROUTE_SLOT_COUNT: usize = 6;
 /// are spelled into the stitching key.
 const DRAWING_ATTRIBUTES: [&str; 7] = ["kind", "kind_detail", "is_link", "oneway", "layer", "is_bridge", "is_tunnel"];
 
+/// OpenMapTiles road attributes for stitching key identity.
+const OMT_DRAWING_ATTRIBUTES: [&str; 6] = ["class", "subclass", "ramp", "oneway", "layer", "brunnel"];
+
 impl ProtomapsBasemapSchema {
     /// A road's structure, layer, name, label, routes and stitching key.
     ///
@@ -77,6 +80,64 @@ impl ProtomapsBasemapSchema {
             return None;
         }
         Some(LabelFacts::named(number))
+    }
+
+    /// An OpenMapTiles (`transportation` / `transportation_name`) road reading.
+    pub fn openmaptiles_road<'a>(&self, properties: &FeatureProperties<'_, 'a>) -> RoadFacts<'a> {
+        let structure = match properties.string("brunnel") {
+            Some("tunnel") => RoadStructure::Tunnel,
+            Some("bridge") => RoadStructure::Bridge,
+            _ => RoadStructure::Ground,
+        };
+        let references = route_references(properties);
+        let reference = if references.is_empty() { None } else { Some(references.join(" / ")) };
+        let own_name = properties.string("name").unwrap_or("");
+        let has_reference = reference.is_some();
+        let name: Cow<'a, str> =
+            if own_name.is_empty() { Cow::Owned(reference.unwrap_or_default()) } else { Cow::Borrowed(own_name) };
+        let stitching_key = if !own_name.is_empty() {
+            Some(omt_key(properties, "name"))
+        } else if has_reference {
+            Some(omt_key(properties, "ref"))
+        } else {
+            None
+        };
+        let routes = openmaptiles_routes(properties, &references);
+        RoadFacts {
+            structure,
+            layer: properties.integer("layer").unwrap_or(0),
+            name,
+            stitching_key,
+            label: self.names(properties),
+            routes,
+        }
+    }
+
+    /// An OpenMapTiles (`housenumber` layer) house number reading.
+    pub fn openmaptiles_house_number<'a>(&self, properties: &FeatureProperties<'_, 'a>) -> Option<LabelFacts<'a>> {
+        let number = trim_whitespaces(properties.string("housenumber")?);
+        if number.is_empty() {
+            return None;
+        }
+        Some(LabelFacts::named(number))
+    }
+
+    /// An OpenMapTiles (`building` layer) building reading (`render_height`,
+    /// `render_min_height`, `hide_3d`). Outlines carrying `hide_3d=true` or
+    /// non-positive `render_height` stay un-extruded in 3D so their parts
+    /// stand cleanly without an envelope slab.
+    pub fn openmaptiles_building(&self, properties: &FeatureProperties<'_, '_>) -> BuildingExtrusion {
+        let raw_height = properties.metres("render_height").or_else(|| properties.metres("height"));
+        let raw_min = properties.metres("render_min_height").or_else(|| properties.metres("min_height"));
+        let hide_3d = properties.bool("hide_3d") == Some(true) || properties.integer("hide_3d").unwrap_or(0) != 0;
+        let underground = raw_height.is_some_and(|h| h <= 0.0) || properties.integer("layer").unwrap_or(0) < 0;
+        BuildingExtrusion {
+            height_metres: raw_height.filter(|&h| h > 0.0),
+            base_height_metres: raw_min.filter(|&h| h >= 0.0),
+            building_identity: None,
+            is_part: false,
+            is_hidden: hide_3d || underground,
+        }
     }
 
     /// A building's heights and whether it is a part. Heights come from
@@ -199,6 +260,40 @@ fn key(properties: &FeatureProperties<'_, '_>, first: &str) -> String {
         key.push(';');
     }
     key
+}
+
+fn omt_key(properties: &FeatureProperties<'_, '_>, first: &str) -> String {
+    let mut key = String::new();
+    for attribute in std::iter::once(first).chain(OMT_DRAWING_ATTRIBUTES) {
+        key.push_str(attribute);
+        key.push('=');
+        key.push_str(&properties.text(attribute));
+        key.push(';');
+    }
+    key
+}
+
+fn openmaptiles_routes<'a>(properties: &FeatureProperties<'_, 'a>, references: &[&'a str]) -> Vec<RouteFacts<'a>> {
+    let mut routes = Vec::new();
+    for slot in 1..=ROUTE_SLOT_COUNT {
+        let Some(text) = trimmed(properties.string(&format!("route_{slot}_ref"))) else {
+            continue;
+        };
+        let network = trimmed(properties.string(&format!("route_{slot}_network"))).unwrap_or("");
+        routes.push(RouteFacts::new(network, text));
+    }
+    if routes.is_empty() {
+        if let Some(text) = trimmed(properties.string("ref")) {
+            let network = trimmed(properties.string("network")).unwrap_or("");
+            if !network.is_empty() && network != "road" {
+                routes.push(RouteFacts::new(network, text));
+            }
+        }
+    }
+    if routes.is_empty() {
+        routes = references.iter().map(|text| RouteFacts::unnetworked(*text)).collect();
+    }
+    routes
 }
 
 /// Whitespace without the line breaks, as Foundation's

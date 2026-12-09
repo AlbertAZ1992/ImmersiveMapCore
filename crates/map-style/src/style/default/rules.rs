@@ -29,7 +29,7 @@ pub struct ProtomapsBasemapDefaultMapStyle {
 }
 
 impl ProtomapsBasemapDefaultMapStyle {
-    pub const IMPLEMENTATION_REVISION: u32 = 30;
+    pub const IMPLEMENTATION_REVISION: u32 = 31;
 
     /// The style draws what the tile carries and adds no zoom gate of its
     /// own: the basemap already thins every layer per tile level, so a
@@ -96,7 +96,8 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// The rules applied to one feature.
+    /// The rules applied to one feature (supports both Protomaps Basemap v4
+    /// and OpenMapTiles v3 / OpenFreeMap layers).
     pub fn style_feature(&self, data: &FeatureStyleContext<'_>) -> FeatureStyle {
         let layer = data.layer_name.to_lowercase();
         let props = &data.properties;
@@ -105,42 +106,170 @@ impl ProtomapsBasemapDefaultMapStyle {
         let kind = kind_owned.as_deref();
         let kind_detail_owned = props.str("kind_detail").map(str::to_lowercase);
         let kind_detail = kind_detail_owned.as_deref();
+        let class_owned = props.str("class").map(str::to_lowercase);
+        let class = class_owned.as_deref();
+        let subclass_owned = props.str("subclass").map(str::to_lowercase);
+        let subclass = subclass_owned.as_deref();
 
         match layer.as_str() {
             "earth" => self.painted_style(2, |layers| layers.land, ZoomFade::NONE),
-            "landcover" => self.landcover_style(kind, z),
-            "landuse" => self.landuse_style(kind, z),
+            "landcover" => {
+                if kind.is_some() || class.is_none() {
+                    self.landcover_style(kind, z)
+                } else {
+                    self.openmaptiles_landcover_style(class, subclass, z)
+                }
+            }
+            "landuse" => self.landuse_style(kind.or(class), z),
+            "park" => {
+                if data.geometry != FeatureGeometry::Polygon {
+                    return FeatureStyle::Hidden;
+                }
+                let mapped = match class.or(subclass) {
+                    Some("national_park" | "nature_reserve" | "protected_area") => Some("protected_area"),
+                    _ => Some("park"),
+                };
+                self.landuse_style(mapped, z)
+            }
+            "aeroway" => match data.geometry {
+                FeatureGeometry::Polygon => self.painted_style(21, |layers| layers.aeroway, ZoomFade::NONE),
+                FeatureGeometry::Line => {
+                    if class == Some("runway") || kind_detail == Some("runway") {
+                        self.round_line(38, self.theme.layers.aeroway, 8.0, 0.0, None)
+                    } else {
+                        self.round_line(37, self.theme.layers.aeroway, 3.0, 0.0, None)
+                    }
+                }
+                _ => FeatureStyle::Hidden,
+            },
             "biome" => self.biome_style(kind, z),
             "lake" => self.overview_lake_style(z),
             "road" => self.overview_road_network_style(parse_int_value(props.get("rank")), z),
-            "water" => match data.geometry {
-                FeatureGeometry::Point => self.water_label_style(kind, props, z),
-                FeatureGeometry::Line => self.waterway_style(kind, kind_detail, props),
-                // No tree stands in a pond or a river.
-                FeatureGeometry::Polygon | FeatureGeometry::Unknown => FeatureStyle::Fill(FillStyle {
-                    excludes_trees: true,
-                    ..self.painted(Self::WATER_KEY, |layers| layers.water)
-                }),
-            },
+            "water" => {
+                if lowercased(props, "brunnel").as_deref() == Some("tunnel") {
+                    return FeatureStyle::Hidden;
+                }
+                match data.geometry {
+                    FeatureGeometry::Point => self.water_label_style(kind.or(class), props, z),
+                    FeatureGeometry::Line => self.waterway_style(kind.or(class), kind_detail.or(subclass), props, z),
+                    // No tree stands in a pond or a river.
+                    FeatureGeometry::Polygon | FeatureGeometry::Unknown => FeatureStyle::Fill(FillStyle {
+                        excludes_trees: true,
+                        ..self.painted(Self::WATER_KEY, |layers| layers.water)
+                    }),
+                }
+            }
+            "waterway" => {
+                if data.geometry == FeatureGeometry::Line {
+                    self.waterway_style(kind.or(class), kind_detail.or(subclass), props, z)
+                } else {
+                    FeatureStyle::Hidden
+                }
+            }
+            "water_name" => {
+                if data.geometry == FeatureGeometry::Point {
+                    self.water_label_style(kind.or(class), props, z)
+                } else {
+                    FeatureStyle::Hidden
+                }
+            }
             "buildings" => {
                 if data.geometry == FeatureGeometry::Point {
                     return self.address_label_style(data.facts);
                 }
                 self.building_style(data.facts, kind_detail)
             }
+            "building" => {
+                if data.geometry != FeatureGeometry::Polygon {
+                    return FeatureStyle::Hidden;
+                }
+                if parse_float_value(props.get("render_height")).is_some_and(|h| h <= 0.0) {
+                    return FeatureStyle::Hidden;
+                }
+                self.building_style(data.facts, subclass.or(class))
+            }
+            "housenumber" => self.address_label_style(data.facts),
             "roads" => {
                 let ground = RoadFacts::ground();
                 let road = data.facts.road().unwrap_or(&ground);
                 self.road_policy(road, self.roads_style(kind, kind_detail, props, road, z))
             }
+            "transportation" => {
+                if parse_int_value(props.get("indoor")).unwrap_or(0) != 0 {
+                    return FeatureStyle::Hidden;
+                }
+                if data.geometry == FeatureGeometry::Polygon {
+                    if matches!(class, Some("bridge" | "pier")) || matches!(subclass, Some("pedestrian")) {
+                        return FeatureStyle::Fill(FillStyle {
+                            draws_among_ground_lines: true,
+                            ..self.painted(Self::BRIDGE_DECK_KEY, |layers| layers.land)
+                        });
+                    }
+                    return FeatureStyle::Hidden;
+                }
+                if data.geometry != FeatureGeometry::Line {
+                    return FeatureStyle::Hidden;
+                }
+                let ground = RoadFacts::ground();
+                let road = data.facts.road().unwrap_or(&ground);
+                let (mapped_kind, mapped_detail) = Self::openmaptiles_road_kind(class, subclass);
+                self.road_policy(road, self.roads_style(mapped_kind, mapped_detail, props, road, z))
+            }
+            "transportation_name" => {
+                if data.geometry != FeatureGeometry::Line || parse_int_value(props.get("indoor")).unwrap_or(0) != 0 {
+                    return FeatureStyle::Hidden;
+                }
+                let ground = RoadFacts::ground();
+                let road = data.facts.road().unwrap_or(&ground);
+                self.road_policy(road, self.openmaptiles_road_label_only_style(class, subclass, props, road, z))
+            }
             "boundaries" => self.boundary_style(kind, props, z),
+            "boundary" => {
+                if parse_bool_value(props.get("maritime")) {
+                    return FeatureStyle::Hidden;
+                }
+                match parse_int_value(props.get("admin_level")) {
+                    Some(2) => self.boundary_style(Some("country"), props, z),
+                    Some(3 | 4) => self.boundary_style(Some("region"), props, z),
+                    _ => FeatureStyle::Hidden,
+                }
+            }
             "places" => self.place_label_style(kind, kind_detail, props),
+            "place" => {
+                if data.geometry != FeatureGeometry::Point {
+                    return FeatureStyle::Hidden;
+                }
+                let (mapped_kind, mapped_detail) = Self::openmaptiles_place_kind(class);
+                self.place_label_style(mapped_kind, mapped_detail, props)
+            }
             "pois" => {
                 // A mapped tree is no POI to name: it stands as a tree.
                 if kind == Some("tree") {
                     return self.theme.layers.trees.mapped.map(FeatureStyle::Tree).unwrap_or(FeatureStyle::Hidden);
                 }
                 self.poi_label_style(kind, props)
+            }
+            "poi" => {
+                if data.geometry != FeatureGeometry::Point {
+                    return FeatureStyle::Hidden;
+                }
+                let poi_kind = subclass.or(class);
+                if poi_kind == Some("tree") {
+                    return self.theme.layers.trees.mapped.map(FeatureStyle::Tree).unwrap_or(FeatureStyle::Hidden);
+                }
+                self.poi_label_style(poi_kind, props)
+            }
+            "mountain_peak" => {
+                if data.geometry != FeatureGeometry::Point {
+                    return FeatureStyle::Hidden;
+                }
+                self.poi_label_style(Some("peak"), props)
+            }
+            "aerodrome_label" => {
+                if data.geometry != FeatureGeometry::Point {
+                    return FeatureStyle::Hidden;
+                }
+                self.poi_label_style(Some("aerodrome"), props)
             }
             _ => FeatureStyle::Hidden,
         }
@@ -242,6 +371,17 @@ pub(crate) fn parse_int_value(value: Option<Value<'_>>) -> Option<i64> {
     match value? {
         Value::String(text) => trim_whitespaces(text).parse().ok(),
         other => crate::schema::properties_integer(other),
+    }
+}
+
+pub(crate) fn parse_float_value(value: Option<Value<'_>>) -> Option<f64> {
+    match value? {
+        Value::Float(number) => Some(number as f64),
+        Value::Double(number) => Some(number),
+        Value::Int(number) => Some(number as f64),
+        Value::UInt(number) => Some(number as f64),
+        Value::String(text) => trim_whitespaces(text).parse().ok(),
+        Value::Bool(_) | Value::Null => None,
     }
 }
 

@@ -16,7 +16,7 @@ use map_style::style::{AnyMapStyle, LabelFontWeight, MapStyle, VectorTileStyle};
 fn the_fingerprints_are_the_engines() {
     let day = ProtomapsBasemapTheme::default();
     assert_eq!(day.cache_fingerprint(), 3455679219);
-    assert_eq!(ProtomapsBasemapDefaultMapStyle::new(day.clone()).cache_fingerprint(), 3455679249);
+    assert_eq!(ProtomapsBasemapDefaultMapStyle::new(day.clone()).cache_fingerprint(), 3455679250);
     assert_eq!(ProtomapsBasemapTheme::night().cache_fingerprint(), 1617159007);
     assert_eq!(day.with_road_metrics(|metrics| metrics.draws_casing = true).cache_fingerprint(), 4265647219);
     assert_eq!(day.with_layers(|layers| layers.biomes.maximum_tile_zoom = -1).cache_fingerprint(), 360584443);
@@ -183,7 +183,7 @@ fn the_map_style_hands_back_its_theme() {
     let night = AnyMapStyle::new(&ProtomapsBasemapMapStyle::night());
     assert_eq!(night.basemap_theme(), Some(&ProtomapsBasemapTheme::night()));
     assert_ne!(night, AnyMapStyle::new(&ProtomapsBasemapMapStyle::default()));
-    assert_eq!(ProtomapsBasemapMapStyle::night().schema().cache_fingerprint(), 4);
+    assert_eq!(ProtomapsBasemapMapStyle::night().schema().cache_fingerprint(), 5);
 }
 
 /// The theme round-trips through JSON under the engine's property names,

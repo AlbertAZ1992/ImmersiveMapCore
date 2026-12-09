@@ -28,9 +28,9 @@ pub struct ProtomapsBasemapSchema;
 
 impl ProtomapsBasemapSchema {
     /// Bumped when the reading changes: every prepared tile is prepared
-    /// again under the new reading. 4: a `building_part` whose
-    /// `kind_detail` is `no` is not raised.
-    pub const CACHE_FINGERPRINT: u32 = 4;
+    /// again under the new reading. 5: dual-schema reading of both Protomaps
+    /// Basemap v4 and OpenMapTiles v3 (`OpenFreeMap`).
+    pub const CACHE_FINGERPRINT: u32 = 5;
 
     pub fn new() -> Self {
         ProtomapsBasemapSchema
@@ -66,6 +66,14 @@ impl TileSchema for ProtomapsBasemapSchema {
                 }
                 FeatureFacts::Road(self.road(properties))
             }
+            "transportation" | "transportation_name" => {
+                if feature.geometry != FeatureGeometry::Line
+                    || properties.integer("indoor").unwrap_or(0) != 0
+                {
+                    return FeatureFacts::None;
+                }
+                FeatureFacts::Road(self.openmaptiles_road(properties))
+            }
             "buildings" => {
                 // The address points (`kind=address`) of z15 carry a house
                 // number and no footprint: a label with the number as its
@@ -78,7 +86,19 @@ impl TileSchema for ProtomapsBasemapSchema {
                 }
                 FeatureFacts::Building(self.building(properties))
             }
-            "water" => {
+            "building" => {
+                if feature.geometry != FeatureGeometry::Polygon {
+                    return FeatureFacts::None;
+                }
+                FeatureFacts::Building(self.openmaptiles_building(properties))
+            }
+            "housenumber" => {
+                if feature.geometry != FeatureGeometry::Point {
+                    return FeatureFacts::None;
+                }
+                self.openmaptiles_house_number(properties).map(FeatureFacts::Labelled).unwrap_or_default()
+            }
+            "water" | "water_name" => {
                 // A named body of water arrives twice: as its fill and, from
                 // the zoom its area earns, as one point carrying the name.
                 // The point is the label. The fill and the river lines are
@@ -95,6 +115,12 @@ impl TileSchema for ProtomapsBasemapSchema {
                 }
             }
             "places" | "pois" => self.names(properties).map(FeatureFacts::Labelled).unwrap_or_default(),
+            "place" | "poi" | "aerodrome_label" | "mountain_peak" => {
+                if feature.geometry == FeatureGeometry::Polygon {
+                    return FeatureFacts::None;
+                }
+                self.names(properties).map(FeatureFacts::Labelled).unwrap_or_default()
+            }
             _ => FeatureFacts::None,
         }
     }

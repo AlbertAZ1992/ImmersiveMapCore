@@ -69,9 +69,6 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// (0 to 17, higher is bigger) turned around, and the kind of place
     /// breaking the ties, a country before its regions before its towns.
     pub fn place_rank(&self, kind: Option<&str>, props: &FeatureProperties<'_, '_>) -> i32 {
-        let Some(population_rank) = parse_int_value(props.get("population_rank")) else {
-            return Self::UNRANKED_LABEL_RANK;
-        };
         let kind_offset = match kind {
             Some("country") => 0,
             Some("region") => 1,
@@ -79,16 +76,39 @@ impl ProtomapsBasemapDefaultMapStyle {
             Some("macrohood") => 3,
             _ => 4,
         };
-        ((18 - population_rank).max(0) * 10 + kind_offset) as i32
+        if let Some(population_rank) = parse_int_value(props.get("population_rank")) {
+            return ((18 - population_rank).max(0) * 10 + kind_offset) as i32;
+        }
+        // OpenMapTiles `place` carries `rank` (1..20+, lower is more prominent).
+        if let Some(omt_rank) = parse_int_value(props.get("rank")) {
+            return (omt_rank.clamp(1, 30) * 10 + kind_offset) as i32;
+        }
+        Self::UNRANKED_LABEL_RANK
+    }
+
+    /// Maps OpenMapTiles `place` `class` to Protomaps `(kind, kind_detail)`.
+    pub fn openmaptiles_place_kind(class: Option<&str>) -> (Option<&'static str>, Option<&'static str>) {
+        match class {
+            Some("country") => (Some("country"), None),
+            Some("state" | "province") => (Some("region"), None),
+            Some("city") => (Some("locality"), Some("city")),
+            Some("town") => (Some("locality"), Some("town")),
+            Some("village" | "hamlet" | "isolated_dwelling") => (Some("locality"), Some("village")),
+            Some("suburb" | "quarter" | "borough") => (Some("macrohood"), None),
+            _ => (Some("neighbourhood"), None),
+        }
     }
 
     /// A water body's or a POI's importance: the tile zoom the basemap
-    /// ships it from, then its `sort_rank`.
+    /// ships it from, then its `sort_rank` (or OpenMapTiles `rank`).
     pub fn min_zoom_rank(&self, props: &FeatureProperties<'_, '_>) -> i32 {
-        let Some(min_zoom) = parse_int_value(props.get("min_zoom")) else {
-            return Self::UNRANKED_LABEL_RANK;
-        };
-        (min_zoom * 100 + parse_int_value(props.get("sort_rank")).unwrap_or(0)) as i32
+        if let Some(min_zoom) = parse_int_value(props.get("min_zoom")) {
+            return (min_zoom * 100 + parse_int_value(props.get("sort_rank")).unwrap_or(0)) as i32;
+        }
+        if let Some(omt_rank) = parse_int_value(props.get("rank")) {
+            return (omt_rank.clamp(1, 100) * 10) as i32;
+        }
+        Self::UNRANKED_LABEL_RANK
     }
 
     /// Whether a place is a city or bigger: the places that keep their band
@@ -106,11 +126,12 @@ impl ProtomapsBasemapDefaultMapStyle {
     }
 
     /// The `capital` attribute is the raw OSM value, present on a capital
-    /// of any level.
+    /// of any level (`"yes"` / `"2"`, or integer `2` for national capitals in
+    /// OpenMapTiles; `4` is a regional/prefectural seat).
     pub fn is_capital(&self, props: &FeatureProperties<'_, '_>) -> bool {
         match lowercased(props, "capital") {
-            Some(capital) => !capital.is_empty() && capital != "no",
-            None => parse_int_value(props.get("capital")).is_some_and(|value| value > 0),
+            Some(capital) => !capital.is_empty() && capital != "no" && capital != "4",
+            None => parse_int_value(props.get("capital")).is_some_and(|value| value == 1 || value == 2),
         }
     }
 
@@ -349,20 +370,20 @@ impl ProtomapsBasemapDefaultMapStyle {
             "aerodrome" | "airfield" | "heliport" => PoiSpriteIcon::Airport,
             "stadium" | "sports_centre" | "pitch" | "fitness_centre" | "sports" | "dojo" | "ice_rink"
             | "swimming_pool" | "playground" | "golf_course" => PoiSpriteIcon::Stadium,
-            "hotel" | "hostel" | "guest_house" | "motel" => PoiSpriteIcon::Hotel,
+            "hotel" | "hostel" | "guest_house" | "motel" | "lodging" => PoiSpriteIcon::Hotel,
             "supermarket" | "mall" | "convenience" | "department_store" | "marketplace" | "grocery" | "kiosk"
-            | "deli" | "alcohol" | "wine" | "cheese" | "seafood" | "confectionery" | "health_food" | "greengrocer"
-            | "butcher" | "retail" | "clothes" | "shoes" | "bag" | "fashion_accessories" | "jewelry" | "watches"
+            | "deli" | "alcohol" | "alcohol_shop" | "wine" | "cheese" | "seafood" | "confectionery" | "health_food" | "greengrocer"
+            | "butcher" | "retail" | "clothes" | "clothing_store" | "shoes" | "bag" | "fashion_accessories" | "jewelry" | "watches"
             | "gift" | "books" | "stationery" | "newsagent" | "toys" | "electronics" | "mobile_phone" | "hifi"
             | "hardware" | "doityourself" | "furniture" | "houseware" | "florist" | "cosmetics" | "perfumery"
             | "beauty" | "optician" | "pet" | "bicycle" | "car" | "second_hand" | "antiques" | "art" | "music"
             | "musical_instrument" | "photo" | "fabric" | "tobacco" | "e-cigarette" | "cannabis"
-            | "variety_store" | "baby_goods" => PoiSpriteIcon::Shopping,
+            | "variety_store" | "baby_goods" | "shop" => PoiSpriteIcon::Shopping,
             "fuel" | "charging_station" => PoiSpriteIcon::GasStation,
             "pharmacy" | "chemist" => PoiSpriteIcon::Pharmacy,
             "viewpoint" | "attraction" | "peak" | "volcano" => PoiSpriteIcon::Viewpoint,
-            "station" | "halt" | "tram_stop" | "subway_entrance" | "platform" => PoiSpriteIcon::Train,
-            "bus_stop" | "bus_station" | "stop" | "taxi" | "ferry_terminal" | "mobility_hub" => PoiSpriteIcon::Transit,
+            "station" | "railway" | "subway" | "halt" | "tram_stop" | "subway_entrance" | "platform" => PoiSpriteIcon::Train,
+            "bus_stop" | "bus_station" | "bus" | "stop" | "taxi" | "ferry_terminal" | "mobility_hub" => PoiSpriteIcon::Transit,
             "parking" | "parking_entrance" | "parking_space" | "bicycle_parking" | "motorcycle_parking"
             | "kick-scooter_parking" | "car_sharing" | "bicycle_rental" => PoiSpriteIcon::Parking,
             "bank" | "atm" | "bureau_de_change" | "money_transfer" => PoiSpriteIcon::Bank,
@@ -370,7 +391,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 PoiSpriteIcon::Theatre
             }
             "toilets" => PoiSpriteIcon::Toilets,
-            "townhall" | "police" | "fire_station" | "post_office" | "courthouse" | "civic_admin" | "administrative"
+            "townhall" | "town_hall" | "police" | "fire_station" | "post_office" | "courthouse" | "civic_admin" | "administrative"
             | "community_centre" | "embassy" | "social_facility" => PoiSpriteIcon::Civic,
             "place_of_worship" | "religious" | "religious_administration" | "monastery" => PoiSpriteIcon::Worship,
             _ => return None,

@@ -289,17 +289,39 @@ impl ProtomapsBasemapDefaultMapStyle {
             // faint green over the land, under the built-up tints and every
             // other fill, so it shows only where nothing else is.
             Some("protected_area") => self.painted_style(7, |layers| blend(layers.land, layers.grass, 0.25), fade),
-            Some("residential" | "neighbourhood" | "farmyard") => {
-                self.painted_style(9, |layers| layers.residential, fade)
-            }
-            Some("industrial" | "railway" | "military" | "construction") => {
+            Some(
+                "residential"
+                | "neighbourhood"
+                | "farmyard"
+                | "suburb"
+                | "quarter"
+                | "railway"
+                | "platform"
+                | "garages"
+                | "bus_station"
+                | "station"
+                | "construction"
+                | "military"
+                | "dam"
+                | "track"
+                | "other",
+            ) => self.painted_style(9, |layers| layers.residential, fade),
+            Some("industrial" | "brownfield" | "port" | "harbour" | "works") => {
                 self.painted_style(11, |layers| layers.industrial, fade)
             }
             // Schools, campuses and hospitals sit above residential fabric in
             // their own civic tone (defaulting to the muted built tone).
-            Some("hospital" | "school" | "university" | "college" | "kindergarten") => {
-                self.painted_style(12, |layers| layers.civic, fade)
-            }
+            Some(
+                "hospital"
+                | "school"
+                | "university"
+                | "college"
+                | "kindergarten"
+                | "library"
+                | "civic"
+                | "government"
+                | "public",
+            ) => self.painted_style(12, |layers| layers.civic, fade),
             // Commercial and retail business districts get their own style key
             // above residential/industrial so first-wins tile styles never
             // collapse commercial zones into residential ground, while staying
@@ -318,13 +340,16 @@ impl ProtomapsBasemapDefaultMapStyle {
             // `layers.grass` above them and keep trees off themselves.
             Some(
                 "park" | "garden" | "recreation_ground" | "cemetery" | "zoo" | "national_park" | "nature_reserve"
-                | "scrub" | "heath" | "village_green" | "camp_site" | "picnic_site",
+                | "scrub" | "heath" | "village_green" | "camp_site" | "picnic_site" | "theme_park",
             ) => FeatureStyle::Fill(FillStyle {
                 zoom_fade: fade,
                 trees: layers.trees.park,
                 ..self.painted(16, |layers| layers.park)
             }),
-            Some("grass" | "meadow" | "golf_course" | "pitch" | "playground" | "dog_park" | "grassland") => {
+            Some(
+                "grass" | "meadow" | "golf_course" | "pitch" | "playground" | "dog_park" | "grassland"
+                | "flowerbed" | "stadium",
+            ) => {
                 FeatureStyle::Fill(FillStyle {
                     zoom_fade: fade,
                     excludes_trees: true,
@@ -332,8 +357,8 @@ impl ProtomapsBasemapDefaultMapStyle {
                 })
             }
             Some("wetland") => self.painted_style(18, |layers| layers.wetland, fade),
-            Some("glacier") => self.painted_style(19, |layers| layers.ice, fade),
-            Some("sand" | "beach" | "bare_rock" | "quarry" | "scree" | "shingle") => {
+            Some("glacier" | "ice") => self.painted_style(19, |layers| layers.ice, fade),
+            Some("sand" | "beach" | "bare_rock" | "rock" | "quarry" | "scree" | "shingle") => {
                 self.painted_style(20, |layers| layers.sand, fade)
             }
             Some("aerodrome" | "airfield" | "runway" | "taxiway" | "apron" | "helipad") => {
@@ -345,15 +370,37 @@ impl ProtomapsBasemapDefaultMapStyle {
             // lines and the ferry routes, in the land tone, under the roads
             // it carries. A square on land in the land tone reads as the
             // ground it is.
-            Some("pedestrian" | "pier") => FeatureStyle::Fill(FillStyle {
+            Some("pedestrian" | "pier" | "plaza") => FeatureStyle::Fill(FillStyle {
                 draws_among_ground_lines: true,
                 ..self.painted(Self::BRIDGE_DECK_KEY, |layers| layers.land)
             }),
-            // Everything else the basemap ships (a platform, a stadium, a
-            // marina, `other`) is built or managed ground: the muted built
-            // tone marks where it is without a colour of its own.
+            // Everything else the basemap ships is built or managed ground:
+            // the muted built tone marks where it is without a colour of its own.
             _ => self.painted_style(11, |layers| layers.industrial, fade),
         }
+    }
+
+    /// OpenMapTiles ships greenery, woods, wetlands, sand and ice in
+    /// `landcover` across all zooms (`z0..z14`), unlike Protomaps where
+    /// `landcover` ends at `z7`. Through `z7` it participates in the overview
+    /// landcover fade; from `z8` on it paints persistent street greenery.
+    pub fn openmaptiles_landcover_style(
+        &self,
+        class: Option<&str>,
+        subclass: Option<&str>,
+        tile_zoom: i32,
+    ) -> FeatureStyle {
+        if tile_zoom <= 7 {
+            let mapped = match class {
+                Some("wood") => Some("forest"),
+                Some("ice") => Some("glacier"),
+                Some("farmland") => Some("farmland"),
+                Some("sand" | "rock") => Some("barren"),
+                _ => Some("grassland"),
+            };
+            return self.landcover_style(mapped, tile_zoom);
+        }
+        self.landuse_style(subclass.or(class), tile_zoom)
     }
 
     /// A river, a canal or a stream: the lines of the `water` layer. The
@@ -368,19 +415,28 @@ impl ProtomapsBasemapDefaultMapStyle {
         kind: Option<&str>,
         kind_detail: Option<&str>,
         props: &FeatureProperties<'_, '_>,
+        tile_zoom: i32,
     ) -> FeatureStyle {
         let tunnel_tag = lowercased(props, "tunnel");
+        let brunnel_tag = lowercased(props, "brunnel");
         let is_culvert = parse_int_value(props.get("layer")).unwrap_or(0) < 0
-            || tunnel_tag.is_some_and(|tag| !tag.is_empty() && tag != "no");
-        // The basemap ships major rivers from z9. Without a floor their
-        // 2.5-unit width is sub-pixel over a region view and the
-        // antialiasing correctly dims them to near-invisibility, so a point
-        // floor keeps them readable threads from the first tile they appear
-        // in. World growth takes over at street zoom as with roads.
-        let (width, minimum_width_points) = match kind_detail.or(kind) {
-            Some("river" | "canal") => (2.5, 0.7),
-            Some("stream") => (1.4, 0.5),
-            _ => (1.0, 0.5),
+            || tunnel_tag.is_some_and(|tag| !tag.is_empty() && tag != "no")
+            || brunnel_tag.as_deref() == Some("tunnel");
+        // Over regional views (`z <= 11`) rivers stay delicate `0.7pt` threads;
+        // at street zooms (`z >= 12`) urban rivers like Kanda River that have
+        // no water polygon step up to an atlas-grade channel width and floor.
+        let (width, minimum_width_points) = if tile_zoom <= 11 {
+            match kind_detail.or(kind) {
+                Some("river" | "canal") => (2.5, 0.7),
+                Some("stream") => (1.4, 0.5),
+                _ => (1.0, 0.5),
+            }
+        } else {
+            match kind_detail.or(kind) {
+                Some("river" | "canal") => (12.0, 2.2),
+                Some("stream") => (4.0, 1.1),
+                _ => (2.0, 0.7),
+            }
         };
         let tone = |layers: &LayerStyles| if is_culvert { Self::tunnel_tone(layers.water) } else { layers.water };
         self.round_line(

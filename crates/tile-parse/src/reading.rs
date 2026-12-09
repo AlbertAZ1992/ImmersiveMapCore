@@ -26,8 +26,18 @@ pub struct ReadFeature<'t> {
 
 impl<'t> ReadFeature<'t> {
     /// The feature's id, 0 where the tile gave none (as the Swift decoder reads it).
+    /// For OpenMapTiles (`building` layer), Planetiler packs `osm_id * 10 + (1|2|3)`:
+    /// normalize it into Protomaps' `(kind << 44) | osm_id` layout so `models.pmtiles`
+    /// landmark replacement matches OpenMapTiles 3D buildings seamlessly.
     pub fn id(&self) -> u64 {
-        self.feature.id.unwrap_or(0)
+        let raw = self.feature.id.unwrap_or(0);
+        if raw > 0 && raw < (1u64 << 44) && self.layer_name.eq_ignore_ascii_case("building") {
+            let kind = raw % 10;
+            if matches!(kind, 1..=3) {
+                return (kind << 44) | (raw / 10);
+            }
+        }
+        raw
     }
 
     /// The feature as the schema and the style read it.
@@ -68,7 +78,7 @@ pub fn prepare_layers<'t>(decoded: &mvt::Tile<'t>, tile: Tile, style: &MapStyleR
             features.push(ReadFeature { feature, layer_name: layer.name, attributes, facts, style: FeatureStyle::Hidden });
         }
         let prepared = PreparedLayer { name: layer.name, extent: layer.extent, geometry: LayerGeometry::new(layer.extent), features, has_roads };
-        if prepared.has_roads {
+        if prepared.has_roads && !prepared.name.eq_ignore_ascii_case("transportation_name") {
             if let Some(position) = road_position {
                 if merged[position].extent == prepared.extent {
                     merged[position].features.extend(prepared.features);

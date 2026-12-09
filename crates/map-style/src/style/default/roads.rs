@@ -163,8 +163,9 @@ impl ProtomapsBasemapDefaultMapStyle {
         // The name laid along the road is the road's own name: a road known
         // only by its number carries the number on its signs instead.
         let has_name = road.label.is_some() && !road.name.is_empty();
+        let is_link = parse_bool_value(props.get("is_link")) || parse_bool_value(props.get("ramp"));
         let shields =
-            self.route_shield_style(road, road_class, parse_bool_value(props.get("is_link")), tile_zoom);
+            self.route_shield_style(road, road_class, is_link, tile_zoom);
         // Over a country or region view a road is a symbol, not a surface,
         // and it draws on the same principle as the country borders: one
         // point-locked stroke in the generic ground path, opaque from the
@@ -235,7 +236,7 @@ impl ProtomapsBasemapDefaultMapStyle {
         };
         // A ramp sorts one step under its parent at a junction, in the same
         // colour and width, so the junction reads as the parent's.
-        if parse_bool_value(props.get("is_link")) {
+        if is_link {
             priority -= 1;
         }
         self.road_style(RoadSymbol {
@@ -249,6 +250,69 @@ impl ProtomapsBasemapDefaultMapStyle {
             has_name,
             shields,
             oneway: parse_bool_value(props.get("oneway")),
+        })
+    }
+
+    /// Maps OpenMapTiles (`transportation` / `transportation_name`) `class`
+    /// and `subclass` to Protomaps `(kind, kind_detail)` road taxonomy.
+    pub fn openmaptiles_road_kind<'a>(
+        class: Option<&'a str>,
+        subclass: Option<&'a str>,
+    ) -> (Option<&'static str>, Option<&'a str>) {
+        match class {
+            Some("motorway") => (Some("highway"), subclass),
+            Some("trunk") => (Some("major_road"), Some("trunk")),
+            Some("primary") => (Some("major_road"), Some("primary")),
+            Some("secondary") => (Some("major_road"), Some("secondary")),
+            Some("tertiary") => (Some("major_road"), Some("tertiary")),
+            Some("minor" | "street" | "street_limited") => (Some("minor_road"), subclass),
+            Some("service") => (Some("minor_road"), Some("service")),
+            Some("path" | "track" | "footway" | "pedestrian" | "steps" | "cycleway" | "bridleway") => {
+                (Some("path"), subclass)
+            }
+            Some("rail" | "transit") => (Some("rail"), subclass),
+            Some("ferry") => (Some("ferry"), subclass),
+            Some("aeroway") => (Some("aeroway"), subclass),
+            _ => (Some("other"), subclass),
+        }
+    }
+
+    /// An OpenMapTiles `transportation_name` line: carries curved street text
+    /// and route shields on an invisible zero-alpha ribbon so it never doubles
+    /// the stroke opacity of `transportation`.
+    pub fn openmaptiles_road_label_only_style(
+        &self,
+        class: Option<&str>,
+        subclass: Option<&str>,
+        props: &FeatureProperties<'_, '_>,
+        road: &RoadFacts<'_>,
+        tile_zoom: i32,
+    ) -> FeatureStyle {
+        let (kind, detail) = Self::openmaptiles_road_kind(class, subclass);
+        if matches!(kind, Some("rail" | "ferry" | "aeroway")) {
+            return FeatureStyle::Hidden;
+        }
+        let road_class = Self::road_class(kind, detail);
+        if tile_zoom < self.theme.road_metrics.minimum_tile_zoom.value(road_class)
+            || self.overview_road_network_draws(tile_zoom)
+        {
+            return FeatureStyle::Hidden;
+        }
+        let has_name = road.label.is_some() && !road.name.is_empty();
+        let is_link = parse_bool_value(props.get("is_link")) || parse_bool_value(props.get("ramp"));
+        let shields = self.route_shield_style(road, road_class, is_link, tile_zoom);
+        if !has_name && shields.is_none() {
+            return FeatureStyle::Hidden;
+        }
+        let fill_key: u8 = 97;
+        let label = has_name.then(|| self.label_text_style(fill_key as i32, &self.theme.labels.road, None, false));
+        let invisible_pass = LinePass::new(fill_key, [0.0, 0.0, 0.0, 0.0], LineGeometryStyle::new(0.5));
+        FeatureStyle::Road(RoadStyle {
+            fill: Some(invisible_pass),
+            class_priority: 1,
+            label,
+            shields,
+            ..RoadStyle::default()
         })
     }
 

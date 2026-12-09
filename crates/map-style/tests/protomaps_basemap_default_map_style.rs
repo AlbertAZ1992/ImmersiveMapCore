@@ -824,5 +824,27 @@ fn street_landuse_separates_commercial_civic_residential_industrial_and_park_ton
     assert_eq!(color(&ret), themed.layers.commercial);
     assert_eq!(color(&prk), themed.layers.park);
     assert_eq!(color(&grs), themed.layers.grass);
+    // Railway yards and station platforms stay on the residential/ground key rather than purple industrial.
+    let rail_yard = kind(&style, "landuse", "railway", 14);
+    let platform = kind(&style, "landuse", "platform", 14);
+    assert_eq!(color(&rail_yard), themed.layers.residential);
+    assert_eq!(color(&platform), themed.layers.residential);
     assert!(res.key() < ind.key() && ind.key() < civ.key() && civ.key() < com.key() && com.key() < prk.key() && prk.key() < grs.key());
+
+    // OpenMapTiles (`class` / `subclass`) layers render with the exact same palette & draw order.
+    let omt_retail = make(&style, "landuse", None, None, None, 14, FeatureGeometry::Polygon, &[("class", s("retail"))]);
+    let omt_park = make(
+        &style,
+        "landcover",
+        None,
+        None,
+        None,
+        14,
+        FeatureGeometry::Polygon,
+        &[("class", s("grass")), ("subclass", s("park"))],
+    );
+    let omt_river = make(&style, "waterway", None, None, None, 14, FeatureGeometry::Line, &[("class", s("river"))]);
+    assert_eq!(color(&omt_retail), themed.layers.commercial);
+    assert_eq!(color(&omt_park), themed.layers.park);
+    assert!(omt_river.road_style().is_some());
 }
