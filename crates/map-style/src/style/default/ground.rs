@@ -285,54 +285,59 @@ impl ProtomapsBasemapDefaultMapStyle {
             };
         }
         match kind {
-            Some("residential" | "neighbourhood" | "farmyard") => {
-                self.painted_style(9, |layers| layers.residential, fade)
-            }
             // A protected area blankets whole regions and city centres: a
             // faint green over the land, under the built-up tints and every
             // other fill, so it shows only where nothing else is.
             Some("protected_area") => self.painted_style(7, |layers| blend(layers.land, layers.grass, 0.25), fade),
-            // Schools and hospitals are the muted built tone, not a green:
-            // their grounds are courtyards and car parks, not parks.
-            Some(
-                "commercial" | "industrial" | "railway" | "military" | "hospital" | "school" | "university"
-                | "college",
-            ) => self.painted_style(9, |layers| layers.industrial, fade),
+            Some("residential" | "neighbourhood" | "farmyard") => {
+                self.painted_style(9, |layers| layers.residential, fade)
+            }
+            Some("industrial" | "railway" | "military" | "construction") => {
+                self.painted_style(11, |layers| layers.industrial, fade)
+            }
+            // Schools, campuses and hospitals sit above residential fabric in
+            // their own civic tone (defaulting to the muted built tone).
+            Some("hospital" | "school" | "university" | "college" | "kindergarten") => {
+                self.painted_style(12, |layers| layers.civic, fade)
+            }
+            // Commercial and retail business districts get their own style key
+            // above residential/industrial so first-wins tile styles never
+            // collapse commercial zones into residential ground, while staying
+            // below all greenery and water.
+            Some("commercial" | "retail") => self.painted_style(13, |layers| layers.commercial, fade),
+            Some("farmland" | "orchard" | "allotments" | "vineyard" | "plant_nursery") => {
+                self.painted_style(14, |layers| layers.farmland, fade)
+            }
             Some("forest" | "wood") => FeatureStyle::Fill(FillStyle {
                 zoom_fade: fade,
                 trees: layers.trees.wood,
-                ..self.painted(11, |layers| layers.wood)
+                ..self.painted(15, |layers| layers.wood)
             }),
-            // One green for all urban greenery, so no two-tone seam where a
-            // park meets the pitch inside it. The parks grow the scattered
-            // trees of a park, the open grass of the next case none, and
-            // keeps the park's trees off itself: a pitch in a park is a
-            // pitch.
+            // Parks and gardens wear `layers.park` on their own key and grow
+            // the scattered trees of a park; open lawns and pitches wear
+            // `layers.grass` above them and keep trees off themselves.
             Some(
                 "park" | "garden" | "recreation_ground" | "cemetery" | "zoo" | "national_park" | "nature_reserve"
                 | "scrub" | "heath" | "village_green" | "camp_site" | "picnic_site",
             ) => FeatureStyle::Fill(FillStyle {
                 zoom_fade: fade,
                 trees: layers.trees.park,
-                ..self.painted(12, |layers| layers.grass)
+                ..self.painted(16, |layers| layers.park)
             }),
             Some("grass" | "meadow" | "golf_course" | "pitch" | "playground" | "dog_park" | "grassland") => {
                 FeatureStyle::Fill(FillStyle {
                     zoom_fade: fade,
                     excludes_trees: true,
-                    ..self.painted(12, |layers| layers.grass)
+                    ..self.painted(17, |layers| layers.grass)
                 })
             }
-            Some("farmland" | "orchard" | "allotments" | "vineyard" | "plant_nursery") => {
-                self.painted_style(13, |layers| layers.farmland, fade)
-            }
-            Some("wetland") => self.painted_style(14, |layers| layers.wetland, fade),
-            Some("glacier") => self.painted_style(17, |layers| layers.ice, fade),
+            Some("wetland") => self.painted_style(18, |layers| layers.wetland, fade),
+            Some("glacier") => self.painted_style(19, |layers| layers.ice, fade),
             Some("sand" | "beach" | "bare_rock" | "quarry" | "scree" | "shingle") => {
-                self.painted_style(18, |layers| layers.sand, fade)
+                self.painted_style(20, |layers| layers.sand, fade)
             }
             Some("aerodrome" | "airfield" | "runway" | "taxiway" | "apron" | "helipad") => {
-                self.painted_style(19, |layers| layers.aeroway, fade)
+                self.painted_style(21, |layers| layers.aeroway, fade)
             }
             // The basemap ships a bridge's deck (`man_made=bridge`) as a
             // `pedestrian` area, the same kind as a paved square. The deck
@@ -344,11 +349,10 @@ impl ProtomapsBasemapDefaultMapStyle {
                 draws_among_ground_lines: true,
                 ..self.painted(Self::BRIDGE_DECK_KEY, |layers| layers.land)
             }),
-            // Everything else the basemap ships (retail, construction, a
-            // platform, a kindergarten, a stadium, a marina, `other`) is
-            // built or managed ground: the muted built tone marks where it
-            // is without a colour of its own.
-            _ => self.painted_style(9, |layers| layers.industrial, fade),
+            // Everything else the basemap ships (a platform, a stadium, a
+            // marina, `other`) is built or managed ground: the muted built
+            // tone marks where it is without a colour of its own.
+            _ => self.painted_style(11, |layers| layers.industrial, fade),
         }
     }
 

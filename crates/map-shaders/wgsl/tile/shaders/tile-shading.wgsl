@@ -220,3 +220,56 @@ fn tileLineFragmentColor(style: Style, zoomFade: vec2f, s: LineStyle, lineDistan
     color.a *= tileLineFragmentCoverage(s, lineDistance, lineParameterRaw, f, dashUnitsPerPoint, deferredEdgePx);
     return color;
 }
+
+fn ecmPigmentHash(x: i32, y: i32, period: i32) -> f32 {
+    let mx = f32(((x % period) + period) % period);
+    let my = f32(((y % period) + period) % period);
+    return fract(sin(mx * 127.1 + my * 311.7) * 43758.5453);
+}
+
+fn ecmPigmentNoise(uv: vec2f, period: i32) -> f32 {
+    let pf = f32(period);
+    let p = uv * pf;
+    let ip = vec2i(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = ecmPigmentHash(ip.x, ip.y, period);
+    let b = ecmPigmentHash(ip.x + 1, ip.y, period);
+    let c = ecmPigmentHash(ip.x, ip.y + 1, period);
+    let d = ecmPigmentHash(ip.x + 1, ip.y + 1, period);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+/// EveryCityMap procedural 3-octave watercolor & ink-wash pigment fill, driven
+/// by sentinel alphas (`0.996` watercolor water, `0.992` watercolor greenspace,
+/// `0.988` sumi-e ink-wash water) so all standard themes (`alpha = 1.0`) pass
+/// through unchanged at zero cost.
+fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f) -> vec4f {
+    var mode = 0;
+    if (abs(color.a - 0.996) < 0.0015) {
+        mode = 1;
+    } else if (abs(color.a - 0.992) < 0.0015) {
+        mode = 2;
+    } else if (abs(color.a - 0.988) < 0.0015) {
+        mode = 3;
+    }
+    if (mode == 0) {
+        return color;
+    }
+    let broad = ecmPigmentNoise(tileUV, 4);
+    let pool = ecmPigmentNoise(tileUV, 16);
+    let fiber = ecmPigmentNoise(tileUV, 64);
+    let deposit = max(0.0, broad - 0.3) * 0.52 + max(0.0, pool - 0.45) * 0.2;
+    let lift = max(0.0, 0.65 - broad) * 0.72;
+    var pigment = vec3f(0.043, 0.522, 0.761);
+    var paper = vec3f(0.988, 0.937, 0.910);
+    if (mode == 2) {
+        pigment = vec3f(0.38, 0.62, 0.30);
+    } else if (mode == 3) {
+        pigment = vec3f(0.349, 0.663, 0.769);
+        paper = vec3f(0.988, 0.969, 0.925);
+    }
+    let painted = mix(color.rgb, pigment, clamp(deposit, 0.0, 1.0));
+    let lifted = mix(painted, paper, clamp(lift, 0.0, 1.0)) + vec3f((fiber - 0.5) * 0.015);
+    return vec4f(clamp(lifted, vec3f(0.0), vec3f(1.0)), 1.0);
+}

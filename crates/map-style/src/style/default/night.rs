@@ -68,6 +68,8 @@ impl ProtomapsBasemapTheme {
             layers.ice = [0.30, 0.32, 0.36, 1.0];
             layers.park = [0.08, 0.17, 0.13, 1.0];
             layers.residential = [0.12, 0.12, 0.15, 1.0];
+            layers.commercial = [0.14, 0.13, 0.16, 1.0];
+            layers.civic = [0.13, 0.13, 0.16, 1.0];
             layers.industrial = [0.14, 0.13, 0.15, 1.0];
             layers.aeroway = [0.16, 0.16, 0.19, 1.0];
             layers.boundary = [0.58, 0.36, 0.78, 0.9];

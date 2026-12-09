@@ -24,6 +24,7 @@ struct TileRasterBakeIn {
 struct TileRasterBakeOut {
     @builtin(position) position: vec4f,
     @location(0) color: vec4f,
+    @location(1) tileUV: vec2f,
 }
 
 @vertex
@@ -36,10 +37,11 @@ fn tileRasterBakeVertex(in: TileRasterBakeIn) -> TileRasterBakeOut {
     var color = styles[in.styleIndex].color;
     color.a *= tileStyleFade(styleZoomFades[in.styleIndex], overviewFade.cameraZoom);
     out.color = color;
+    out.tileUV = in.position / kTileRasterExtent;
     return out;
 }
 
 @fragment
 fn tileRasterBakeFragment(in: TileRasterBakeOut) -> @location(0) vec4f {
-    return in.color;
+    return ecmApplyWatercolorFill(in.color, in.tileUV);
 }

@@ -608,6 +608,8 @@ message LayerStyles {
   optional OverviewRoadStyles overview_roads = 16;
   // The trees of the street zooms' woods and parks (`TreeStyles`).
   optional TreeStyles trees = 17;
+  optional Rgba commercial = 18;
+  optional Rgba civic = 19;
 }
 
 // One colour per road class, plus the rail, the casing and the paint on the asphalt.
@@ -836,6 +838,11 @@ message FeatureStyles {
   // soft rather than as sharp boxes. Zero keeps the boxes. Baked into the
   // prepared tiles, so a change re-parses them.
   optional double building_edge_radius = 4 [(range) = { min: 0 }];
+  // The fallback height, in metres, of an extruded building when the vector
+  // tile carries neither `height` nor a storey count. 8.0 by default.
+  optional double building_fallback_height = 5 [(range) = { min: 0 }];
+  // Multiplier applied to extruded building heights (`1.0` by default).
+  optional double building_height_scale = 6 [(range) = { min: 0 }];
 }
 
 // How wide the roads of the street era draw and from where, as opposed to

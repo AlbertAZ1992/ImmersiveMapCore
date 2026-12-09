@@ -160,16 +160,19 @@ fn landcover_and_landuse_keep_apart_on_the_tiles_they_share() {
     }
     let usage = [
         ("residential", 9u8, colors.residential),
-        ("industrial", 9, colors.industrial),
-        ("school", 9, colors.industrial),
-        ("wood", 11, colors.wood),
-        ("park", 12, colors.grass),
-        ("cemetery", 12, colors.grass),
-        ("orchard", 13, colors.farmland),
-        ("wetland", 14, colors.wetland),
-        ("glacier", 17, colors.ice),
-        ("beach", 18, colors.sand),
-        ("runway", 19, colors.aeroway),
+        ("industrial", 11, colors.industrial),
+        ("school", 12, colors.civic),
+        ("commercial", 13, colors.commercial),
+        ("retail", 13, colors.commercial),
+        ("orchard", 14, colors.farmland),
+        ("wood", 15, colors.wood),
+        ("park", 16, colors.park),
+        ("cemetery", 16, colors.park),
+        ("pitch", 17, colors.grass),
+        ("wetland", 18, colors.wetland),
+        ("glacier", 19, colors.ice),
+        ("beach", 20, colors.sand),
+        ("runway", 21, colors.aeroway),
     ];
     for (class, key, expected) in usage {
         let at8 = kind(&style, "landuse", class, 8);
@@ -185,7 +188,7 @@ fn landcover_and_landuse_keep_apart_on_the_tiles_they_share() {
     assert!(protected.key() < 9);
     assert_ne!(color(&protected), colors.grass);
     // A kind the style does not name draws in the built tone.
-    assert_eq!(kind(&style, "landuse", "brownfield", 12).key(), 9);
+    assert_eq!(kind(&style, "landuse", "brownfield", 12).key(), 11);
     assert_eq!(color(&kind(&style, "landuse", "brownfield", 12)), colors.industrial);
 }
 
@@ -361,9 +364,10 @@ fn overview_biomes_paint_the_globe_and_the_land_cover_draws_over_them() {
         assert_eq!(kind(&style, "biome", class, 8).key(), 0, "{class} at z8");
     }
     assert_eq!(polygon(&style, "lake", Some("lake"), 8).key(), 0);
-    assert_eq!(kind(&style, "landuse", "wood", 8).key(), 11);
+    assert_eq!(kind(&style, "landuse", "wood", 8).key(), 15);
     assert_eq!(color(&kind(&style, "landuse", "wood", 8)), colors.wood);
-    assert_eq!(kind(&style, "landuse", "park", 8).key(), 12);
+    assert_eq!(kind(&style, "landuse", "park", 8).key(), 16);
+    assert_eq!(color(&kind(&style, "landuse", "park", 8)), colors.park);
     // The zooms are the theme's.
     let shorter = ProtomapsBasemapDefaultMapStyle::new(configuration.with_layers(|layers| layers.biomes.maximum_tile_zoom = 4));
     assert_eq!(kind(&shorter, "biome", "desert", 5).key(), 0);
@@ -768,4 +772,45 @@ fn buildings_draw_on_every_tile_and_an_address_point_is_a_house_number() {
     let cafe = poi(&style, "cafe", 18, 15);
     assert!(label_collision_rank(&number) > label_collision_rank(&cafe), "a house number yields to every POI");
     assert_eq!(make(&style, "buildings", Some("address"), None, None, 15, FeatureGeometry::Point, &[]).key(), 0);
+
+    // Custom building fallback height & scale propagate to extrusion and fingerprint.
+    let taller = ProtomapsBasemapTheme::default().with_features(|features| {
+        features.building_fallback_height = 12.0;
+        features.building_height_scale = 1.25;
+    });
+    assert_ne!(taller.cache_fingerprint(), ProtomapsBasemapTheme::default().cache_fingerprint());
+    let taller_style = ProtomapsBasemapDefaultMapStyle::new(taller);
+    let taller_building = make(&taller_style, "buildings", Some("building"), None, None, 15, FeatureGeometry::Polygon, &[]);
+    let extrusion = taller_building.extrusion_style().unwrap();
+    assert_eq!(extrusion.fallback_height, 12.0);
+    assert_eq!(extrusion.height_scale, 10.0);
+}
+
+#[test]
+fn street_landuse_separates_commercial_civic_residential_industrial_and_park_tones() {
+    let themed = ProtomapsBasemapTheme::default().with_layers(|layers| {
+        layers.residential = [0.97, 0.96, 0.94, 1.0];
+        layers.industrial = [0.90, 0.89, 0.87, 1.0];
+        layers.civic = [0.89, 0.88, 0.93, 1.0];
+        layers.commercial = [0.95, 0.86, 0.72, 1.0];
+        layers.park = [0.76, 0.88, 0.72, 1.0];
+        layers.grass = [0.83, 0.91, 0.78, 1.0];
+    });
+    assert_ne!(themed.cache_fingerprint(), ProtomapsBasemapTheme::default().cache_fingerprint());
+    let style = ProtomapsBasemapDefaultMapStyle::new(themed.clone());
+    let res = kind(&style, "landuse", "residential", 14);
+    let ind = kind(&style, "landuse", "industrial", 14);
+    let civ = kind(&style, "landuse", "university", 14);
+    let com = kind(&style, "landuse", "commercial", 14);
+    let ret = kind(&style, "landuse", "retail", 14);
+    let prk = kind(&style, "landuse", "park", 14);
+    let grs = kind(&style, "landuse", "grass", 14);
+    assert_eq!(color(&res), themed.layers.residential);
+    assert_eq!(color(&ind), themed.layers.industrial);
+    assert_eq!(color(&civ), themed.layers.civic);
+    assert_eq!(color(&com), themed.layers.commercial);
+    assert_eq!(color(&ret), themed.layers.commercial);
+    assert_eq!(color(&prk), themed.layers.park);
+    assert_eq!(color(&grs), themed.layers.grass);
+    assert!(res.key() < ind.key() && ind.key() < civ.key() && civ.key() < com.key() && com.key() < prk.key() && prk.key() < grs.key());
 }

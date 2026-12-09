@@ -67,7 +67,7 @@ const kFlatRealDepthScale: f32 = 1.0 - 1536.0 * kFlatTileLayerDepthStep;
 // The farthest a deferred ribbon's vertex moves, in tile units.
 const kTileDeferredRibbonMaximumUnits: f32 = 1024.0;
 // The narrowest a road ribbon is extruded, in pixels from the centreline.
-const kTileRoadMinimumHalfWidthPx: f32 = 0.5;
+const kTileRoadMinimumHalfWidthPx: f32 = 0.24;
 // The style ranks of one road band: a style past the last shares it.
 const kTileRoadBandRanks: f32 = 12.0;
 // The ground relief's depth (kTileGroundRelief): a hill has to hide the
@@ -102,6 +102,7 @@ struct VertexOut {
     @location(7) @interpolate(flat) drawIndex: u32,
     // Where the point lies in the terrain its slopes are shaded by (the relief's fills).
     @location(8) reliefUV: vec2f,
+    @location(9) tileUV: vec2f,
 }
 
 @vertex
@@ -176,6 +177,7 @@ fn tileVertex(in: VertexIn, @builtin(instance_index) drawIndex: u32) -> VertexOu
         out.reliefUV = vec2f(0.0);
     }
     out.worldPos = worldPosition.xyz;
+    out.tileUV = in.position / 4096.0;
     out.styleIndex = in.styleIndex;
     out.lineParameterRaw = f32(in.lineParameter);
     out.lineDistance = f32(in.lineDistance) / 127.0;
@@ -239,7 +241,10 @@ fn tileShadowMultiplier(in: VertexOut) -> vec3f {
 
 @fragment
 fn tileFragment(in: VertexOut) -> @location(0) vec4f {
-    let color = tileFragmentColor(in);
+    var color = tileFragmentColor(in);
+    if (!kTileLineFields) {
+        color = ecmApplyWatercolorFill(color, in.tileUV);
+    }
     var rgb = color.rgb;
     if (kTileGroundRelief && !kTileLineFields) {
         rgb = groundReliefHillshade(rgb, in.reliefUV, in.worldPos);

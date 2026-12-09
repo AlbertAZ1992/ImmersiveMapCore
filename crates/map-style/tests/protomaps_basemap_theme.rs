@@ -15,15 +15,15 @@ use map_style::style::{AnyMapStyle, LabelFontWeight, MapStyle, VectorTileStyle};
 #[test]
 fn the_fingerprints_are_the_engines() {
     let day = ProtomapsBasemapTheme::default();
-    assert_eq!(day.cache_fingerprint(), 2055041381);
-    assert_eq!(ProtomapsBasemapDefaultMapStyle::new(day.clone()).cache_fingerprint(), 2055041408);
-    assert_eq!(ProtomapsBasemapTheme::night().cache_fingerprint(), 344023019);
-    assert_eq!(day.with_road_metrics(|metrics| metrics.draws_casing = true).cache_fingerprint(), 2296371049);
-    assert_eq!(day.with_layers(|layers| layers.biomes.maximum_tile_zoom = -1).cache_fingerprint(), 3097153701);
+    assert_eq!(day.cache_fingerprint(), 3455679219);
+    assert_eq!(ProtomapsBasemapDefaultMapStyle::new(day.clone()).cache_fingerprint(), 3455679247);
+    assert_eq!(ProtomapsBasemapTheme::night().cache_fingerprint(), 1617159007);
+    assert_eq!(day.with_road_metrics(|metrics| metrics.draws_casing = true).cache_fingerprint(), 4265647219);
+    assert_eq!(day.with_layers(|layers| layers.biomes.maximum_tile_zoom = -1).cache_fingerprint(), 360584443);
     let globe = day
         .with_globe_layers(|layers| layers.water = [1.0, 0.0, 1.0, 1.0])
         .with_globe_labels(|labels| labels.country.fill_color = [1.0, 0.0, 1.0]);
-    assert_eq!(globe.cache_fingerprint(), 3681475292);
+    assert_eq!(globe.cache_fingerprint(), 2559221083);
 }
 
 /// A recolor must change disk-cache identity, otherwise the map keeps
@@ -34,10 +34,14 @@ fn cache_fingerprint_changes_with_every_palette_group() {
     let fingerprint = base.cache_fingerprint();
     assert_ne!(fingerprint, base.with_labels(|labels| labels.town.halo_em += 0.05).cache_fingerprint());
     assert_ne!(fingerprint, base.with_layers(|layers| layers.water = [0.12, 0.34, 0.56, 1.0]).cache_fingerprint());
+    assert_ne!(fingerprint, base.with_layers(|layers| layers.commercial = [0.95, 0.86, 0.72, 1.0]).cache_fingerprint());
+    assert_ne!(fingerprint, base.with_layers(|layers| layers.civic = [0.89, 0.88, 0.93, 1.0]).cache_fingerprint());
     assert_ne!(
         fingerprint,
         base.with_features(|features| features.building_fill_color = [0.18, 0.19, 0.23, 1.0]).cache_fingerprint()
     );
+    assert_ne!(fingerprint, base.with_features(|features| features.building_fallback_height = 12.0).cache_fingerprint());
+    assert_ne!(fingerprint, base.with_features(|features| features.building_height_scale = 1.2).cache_fingerprint());
     assert_ne!(fingerprint, base.with_labels(|labels| labels.district.fill_color = [0.6, 0.6, 0.6]).cache_fingerprint());
     // The biomes of the overview are baked into the overview zooms' tiles,
     // and the zoom they stop at decides which tiles carry them.

@@ -1006,6 +1006,8 @@ pub struct LayerStyles {
     pub wetland: Float4,
     pub park: Float4,
     pub residential: Float4,
+    pub commercial: Float4,
+    pub civic: Float4,
     pub industrial: Float4,
     pub boundary: Float4,
     pub aeroway: Float4,
@@ -1055,6 +1057,8 @@ impl Default for LayerStyles {
             // city reads as a city over a region view, not enough to grey
             // the streets.
             residential: [0.961, 0.945, 0.914, 1.0],
+            commercial: [0.949, 0.941, 0.925, 1.0],
+            civic: [0.949, 0.941, 0.925, 1.0],
             industrial: [0.949, 0.941, 0.925, 1.0],
             boundary: [0.52, 0.15, 0.72, 0.9],
             aeroway: [0.886, 0.882, 0.902, 1.0],
@@ -1091,6 +1095,13 @@ pub struct FeatureStyles {
     /// boxes. Zero keeps the boxes. Baked into the prepared tiles, so a
     /// change re-parses them.
     pub building_edge_radius: f32,
+    /// The fallback height, in metres, of an extruded building when the
+    /// vector tile carries neither `height` nor a storey count. 8.0 by
+    /// default. Baked into the prepared tiles.
+    pub building_fallback_height: f32,
+    /// Multiplier applied to extruded building heights (`1.0` by default).
+    /// Baked into the prepared tiles.
+    pub building_height_scale: f32,
 }
 
 impl Default for FeatureStyles {
@@ -1103,6 +1114,8 @@ impl Default for FeatureStyles {
             building_extrusion: true,
             labels_stand_on_roofs: true,
             building_edge_radius: 1.5,
+            building_fallback_height: 8.0,
+            building_height_scale: 1.0,
         }
     }
 }
@@ -1218,6 +1231,8 @@ impl ProtomapsBasemapTheme {
                 layers.wetland,
                 layers.park,
                 layers.residential,
+                layers.commercial,
+                layers.civic,
                 layers.industrial,
                 layers.boundary,
                 layers.aeroway,
@@ -1270,6 +1285,8 @@ impl ProtomapsBasemapTheme {
         out.push(if self.features.building_extrusion { 1.0 } else { 0.0 });
         out.push(if self.features.labels_stand_on_roofs { 1.0 } else { 0.0 });
         out.push(self.features.building_edge_radius);
+        out.push(self.features.building_fallback_height);
+        out.push(self.features.building_height_scale);
         let labels = &self.labels;
         for appearance in
             [&labels.city, &labels.town, &labels.district, &labels.country, &labels.region, &labels.poi, &labels.water, &labels.road]
