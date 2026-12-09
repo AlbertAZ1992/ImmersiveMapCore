@@ -3,16 +3,24 @@
 
 use std::collections::HashSet;
 
-/// Which characters the text atlases can draw: a name with any other
+/// Which characters the map's text can draw: a name with any other
 /// character (whitespace aside) is not drawn in that spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlyphCoverage {
-    supported_scalars: HashSet<u32>,
+    /// `None` for a source that draws whatever it is given.
+    supported_scalars: Option<HashSet<u32>>,
 }
 
 impl GlyphCoverage {
     pub fn new(supported_scalars: impl IntoIterator<Item = u32>) -> Self {
-        GlyphCoverage { supported_scalars: supported_scalars.into_iter().collect() }
+        GlyphCoverage { supported_scalars: Some(supported_scalars.into_iter().collect()) }
+    }
+
+    /// Every character: the coverage of a source that sets text with a
+    /// system's fonts, which draw a name in any script the system has a
+    /// font for (the engine's `everything`).
+    pub fn everything() -> Self {
+        GlyphCoverage { supported_scalars: None }
     }
 
     /// The glyphs of the bold and the thin atlas together (the engine's
@@ -32,6 +40,9 @@ impl GlyphCoverage {
     /// Whether every character of the text is drawn by the atlases or is
     /// whitespace.
     pub fn can_render(&self, text: &str) -> bool {
-        text.chars().all(|c| self.supported_scalars.contains(&(c as u32)) || c.is_whitespace())
+        match &self.supported_scalars {
+            Some(supported) => text.chars().all(|c| supported.contains(&(c as u32)) || c.is_whitespace()),
+            None => true,
+        }
     }
 }

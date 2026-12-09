@@ -266,7 +266,7 @@ fn combined_geometry(
         }
     }
     let [u0, v0, u1, v1] = region.uv_rect;
-    let corner = |x: f32, y: f32, uv: [f32; 2], sprite: [f32; 2]| LabelVertex { position: [x, y], uv, label_index, sprite_uv: sprite };
+    let corner = |x: f32, y: f32, uv: [f32; 2], sprite: [f32; 2]| LabelVertex { position: [x, y], uv, label_index, glyph: 0, sprite_uv: sprite };
     let quad = vec![
         corner(0.0, icon_y, [u1, v1], [0.0, 0.0]),
         corner(icon_size, icon_y, [u0, v1], [1.0, 0.0]),
@@ -356,7 +356,7 @@ fn route_shield_geometry(layout: &TextLayout, style: &RouteShieldStyle, text_key
 }
 
 fn plate_quad(origin: [f32; 2], size: [f32; 2], label_index: i32) -> Vec<LabelVertex> {
-    let corner = |u: f32, v: f32| LabelVertex { position: [origin[0] + size[0] * u, origin[1] + size[1] * v], uv: size, label_index, sprite_uv: [u, v] };
+    let corner = |u: f32, v: f32| LabelVertex { position: [origin[0] + size[0] * u, origin[1] + size[1] * v], uv: size, label_index, glyph: 0, sprite_uv: [u, v] };
     vec![corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)]
 }
 
@@ -386,7 +386,7 @@ mod tests {
     }
 
     fn built(index: usize, key: i32, weight: LabelFontWeight, fill: [f32; 3], uv: [f32; 2], with_icon: bool) -> BuiltBaseLabel {
-        let icon = LabelVertex { position: [0.0, 0.0], uv: [0.5, 0.5], label_index: index as i32, sprite_uv: [0.0, 0.0] };
+        let icon = LabelVertex { position: [0.0, 0.0], uv: [0.5, 0.5], label_index: index as i32, glyph: 0, sprite_uv: [0.0, 0.0] };
         BuiltBaseLabel {
             placement_input: placement(index),
             style: text_style(key, weight, fill, 20.0),

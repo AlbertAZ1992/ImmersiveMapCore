@@ -81,7 +81,9 @@ const kSurfaceLabelNearPlane: f32 = 0.01;
 // (RenderCamera.realDepthScale): the flat surface divides it out and applies
 // the label's own depth.
 const kSurfaceLabelRealDepthScale: f32 = 1.0 - 1536.0 * 3.2e-6;
-const kSurfaceLabelDistanceRange: f32 = 24.0;
+override kSurfaceLabelDistanceRange: f32 = 24.0;
+// 4 for the baked atlases, 1 for an atlas of one field (label-text.wgsl).
+override kSurfaceLabelFieldChannels: u32 = 4u;
 // How far the scale probe reaches from the anchor, in points of the map's
 // own scale: far enough for the float projection to resolve, short enough
 // to stay on the anchor's piece of the surface.
@@ -214,8 +216,9 @@ fn surfaceLabelFragment(in: SurfaceLabelFragmentIn) -> @location(0) vec4f {
     let screenTextureSize = 1.0 / max(fwidth(in.uv), vec2f(1e-6));
     if (in.cutClearance < 0.0) { discard; } // no-clip-distances
     let draw = draws[in.drawIndex];
-    let msdfDistance = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
-    let sdfDistance = texel.a - 0.5;
+    let oneField = kSurfaceLabelFieldChannels == 1u;
+    let msdfDistance = select(max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)), texel.r, oneField) - 0.5;
+    let sdfDistance = select(texel.a, texel.r, oneField) - 0.5;
     let unitRange = vec2f(kSurfaceLabelDistanceRange) / vec2f(textureDimensions(atlas));
     let screenPxRange = max(0.5 * dot(unitRange, screenTextureSize), 1.0);
     // Screen pixels per atlas texel.

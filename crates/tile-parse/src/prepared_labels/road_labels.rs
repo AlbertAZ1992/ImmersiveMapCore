@@ -48,11 +48,16 @@ pub fn build(layout: &TextLayout, labels: &[ParsedRoadTextLabel]) -> RoadLabels 
         let metrics = layout.label_vertices(&label.text, &LabelLayoutRequest::new(0, label.style.size_points, style.weight).normalize_y(false));
         out.sizes.push([metrics.width, metrics.height]);
 
+        // What the road is lined with is the units of the name, not its
+        // glyph quads: a letter with its marks, or a whole word of a script
+        // that joins its letters, is placed and turned as one piece
+        // (`ShapedGlyph::unit`). A unit's bounds are those of its quads together.
         let glyph_start = out.glyph_bounds.len();
-        let glyph_count = metrics.vertices.len() / 6;
-        for quad in metrics.vertices.as_chunks::<6>().0 {
+        let units = metrics.unit_vertex_ranges();
+        let glyph_count = units.len();
+        for unit in &units {
             let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, -f32::MAX, f32::MAX, -f32::MAX);
-            for v in quad {
+            for v in &metrics.vertices[unit.clone()] {
                 min_x = min_x.min(v.position[0]);
                 max_x = max_x.max(v.position[0]);
                 min_y = min_y.min(v.position[1]);
@@ -67,9 +72,9 @@ pub fn build(layout: &TextLayout, labels: &[ParsedRoadTextLabel]) -> RoadLabels 
             let anchors = build_anchors(&label.path, metrics.width * tile_units_per_point, REPEAT_DISTANCE_POINTS * tile_units_per_point, label_index);
             for anchor in anchors {
                 out.anchors.push(anchor);
-                for (glyph, quad) in metrics.vertices.as_chunks::<6>().0.iter().enumerate() {
+                for (glyph, unit) in units.iter().enumerate() {
                     let index = (tile_glyph_index + glyph) as i32;
-                    out.local_glyph_vertices.extend(quad.iter().map(|v| LabelVertex { label_index: index, ..*v }));
+                    out.local_glyph_vertices.extend(metrics.vertices[unit.clone()].iter().map(|v| LabelVertex { label_index: index, ..*v }));
                 }
                 tile_glyph_index += glyph_count;
             }

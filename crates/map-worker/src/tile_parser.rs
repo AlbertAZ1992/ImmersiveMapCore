@@ -4,15 +4,18 @@
 //! The tile parser a worker runs: the full Swift-engine parse (`tile-parse`)
 //! behind one call that takes a tile's MVT bytes and returns its GPU arena
 //! and the metadata JSON beside it. The labels are laid out with the
-//! atlases bundled in `text-layout`.
+//! atlases bundled in `text-layout`, or with the source of glyphs a host
+//! brings (`TileParser::with_glyph_source`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use map_style::adaptation::{GlyphCoverage, TileLabelDecisions};
 use map_style::style::default::{ProtomapsBasemapMapStyle, ProtomapsBasemapTheme};
 use map_style::style::{AnyMapStyle, MapStyleRuntime};
 use map_style::support::{LabelFallbackPolicy, LabelLanguage};
 use serde::{Deserialize, Serialize};
+use text_layout::{GlyphSource, TextLayout};
 use tile_parse::options::TileParseOptions;
 use tile_parse::parser::TileMvtParser;
 use tile_parse::tile::Tile;
@@ -28,7 +31,8 @@ struct ParserConfig {
     theme: Option<ProtomapsBasemapTheme>,
     language: LabelLanguage,
     fallback_policy: LabelFallbackPolicy,
-    /// The code points the label atlases carry.
+    /// The code points the label atlases carry. Not read where the host
+    /// brings its own source of glyphs, which says what it can draw.
     glyphs: Vec<u32>,
     options: OptionsConfig,
 }
@@ -108,6 +112,7 @@ struct MetaOut<'a> {
 pub struct TileParser {
     parser: TileMvtParser,
     revision: u32,
+    text_revision: u32,
 }
 
 /// A parsed tile: the arena the GPU takes and the metadata beside it, as JSON.
@@ -117,8 +122,19 @@ pub struct ParsedTile {
 }
 
 impl TileParser {
-    /// `config` is the JSON of `ParserConfig`. An empty string takes every default.
+    /// `config` is the JSON of `ParserConfig`. An empty string takes every
+    /// default. The labels are set with the bundled atlases' glyphs.
     pub fn new(config: &str) -> Result<TileParser, String> {
+        Self::build(config, None)
+    }
+
+    /// The parser whose labels are set with a host's own source of glyphs
+    /// (`GlyphSource`): a system's fonts, in every script it has a font for.
+    pub fn with_glyph_source(config: &str, source: Arc<dyn GlyphSource>) -> Result<TileParser, String> {
+        Self::build(config, Some(source))
+    }
+
+    fn build(config: &str, source: Option<Arc<dyn GlyphSource>>) -> Result<TileParser, String> {
         let config: ParserConfig = if config.trim().is_empty() { ParserConfig::default() } else { serde_json::from_str(config).map_err(|e| format!("parser config: {e}"))? };
         let style = match (config.theme, config.palette.as_str()) {
             (Some(theme), _) => ProtomapsBasemapMapStyle::new(theme),
@@ -126,10 +142,18 @@ impl TileParser {
             (None, _) => ProtomapsBasemapMapStyle::default(),
         };
         let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
-        let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(config.glyphs), &config.language, config.fallback_policy);
+        let (layout, coverage) = match source {
+            Some(source) => {
+                let coverage = source.glyph_coverage();
+                (Arc::new(TextLayout::with_source(source)), coverage)
+            }
+            None => (text_layout::bundled(), GlyphCoverage::new(config.glyphs)),
+        };
+        let decisions = TileLabelDecisions::new(runtime.style.as_ref(), coverage, &config.language, config.fallback_policy);
         let options = config.options.build()?;
         let revision = runtime.prepared_tile_style_revision();
-        Ok(TileParser { parser: TileMvtParser::new(runtime, decisions, options), revision })
+        let text_revision = layout.prepared_tile_text_revision();
+        Ok(TileParser { parser: TileMvtParser::with_text_layout(runtime, decisions, options, layout), revision, text_revision })
     }
 
     /// The version of the prepared arena format: part of the disk cache's identity.
@@ -137,10 +161,10 @@ impl TileParser {
         tile_parse::unification::PREPARED_FORMAT_VERSION
     }
 
-    /// The revision of how label text is laid out into a prepared tile, the
-    /// bundled atlases included: part of the disk cache's identity.
+    /// What tells apart how label text is laid out into a prepared tile,
+    /// the source of its glyphs included: part of the disk cache's identity.
     pub fn text_revision(&self) -> u32 {
-        text_layout::PREPARED_TILE_TEXT_REVISION
+        self.text_revision
     }
 
     /// The revision of what the style bakes into a prepared tile: part of the disk cache's identity.

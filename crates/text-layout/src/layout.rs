@@ -1,34 +1,51 @@
 // Copyright (c) 2025-2026 Artem Bobkin.
 // SPDX-License-Identifier: MIT
 
-//! Label text into glyph quads (the layout half of the Swift `TextRenderer`):
-//! measuring, breaking into lines at spaces and hyphens, aligning the lines,
-//! tracking the letters. Six vertices per drawn glyph, in layout points
-//! (y up), the label's box starting at the origin.
+//! Label text into glyph quads (the Swift `TextLayout`): measuring,
+//! breaking into lines at spaces and hyphens, aligning the lines, tracking
+//! the letters, from the glyphs a source sets the text as
+//! ([`GlyphSource`]). Six vertices per drawn glyph, in layout points (y
+//! up), the label's box starting at the origin.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use map_style::adaptation::GlyphCoverage;
 use map_style::style::LabelFontWeight;
 
-use crate::atlas::{AtlasData, FontAtlas, LayoutGlyph};
+use crate::atlas::AtlasData;
+use crate::baked::BakedGlyphSource;
+use crate::glyph_source::GlyphSource;
 
 /// One vertex of a label quad, 32 bytes as the GPU reads it (the Swift
 /// `LabelVertex`): the position in layout points, the atlas UV, the label
-/// the vertex belongs to, and a second UV a sprite or a plate reads.
+/// the vertex belongs to, the glyph it draws, and a second UV a sprite or
+/// a plate reads.
+///
+/// A glyph's `uv` is its place in the atlas where the source knows it
+/// (`GlyphPicture::atlas_uv`). Where it does not, `uv` is in texels from
+/// the top left corner of the glyph's own picture, and whoever draws the
+/// vertices has the atlas place the glyph named in `glyph` and moves `uv`
+/// to the picture's place.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct LabelVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
     pub label_index: i32,
+    /// `GlyphKey::0`, zero for a vertex of no glyph (an icon, a plate).
+    /// It lies in what was padding, and no shader reads it.
+    pub glyph: u32,
     pub sprite_uv: [f32; 2],
 }
 
 impl LabelVertex {
     /// The bytes of one vertex: position at 0, uv at 8, the label index at
-    /// 16, four bytes of padding, the sprite UV at 24.
+    /// 16, the glyph at 20, the sprite UV at 24.
     pub const STRIDE: usize = 32;
 
     pub fn new(position: [f32; 2], uv: [f32; 2], label_index: i32) -> LabelVertex {
-        LabelVertex { position, uv, label_index, sprite_uv: [0.0, 0.0] }
+        LabelVertex { position, uv, label_index, glyph: 0, sprite_uv: [0.0, 0.0] }
     }
 
     pub fn write(&self, out: &mut Vec<u8>) {
@@ -36,7 +53,7 @@ impl LabelVertex {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&self.label_index.to_le_bytes());
-        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&self.glyph.to_le_bytes());
         out.extend_from_slice(&self.sprite_uv[0].to_le_bytes());
         out.extend_from_slice(&self.sprite_uv[1].to_le_bytes());
     }
@@ -48,6 +65,30 @@ pub struct TextMetrics {
     pub width: f32,
     pub height: f32,
     pub vertices: Vec<LabelVertex>,
+    /// The unit of its line each glyph quad belongs to
+    /// (`ShapedGlyph::unit`), one per six vertices. The quads of one unit
+    /// follow one another, and the units of a later line are counted on
+    /// from the line before.
+    pub glyph_units: Vec<i32>,
+}
+
+impl TextMetrics {
+    /// The vertices of each unit, in the order of the text: the runs of
+    /// quads that share a unit. What a road is lined with: a unit is
+    /// placed and turned as one piece.
+    pub fn unit_vertex_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        let quad_count = self.vertices.len() / 6;
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        for quad in 0..quad_count {
+            let ends_unit = quad + 1 == quad_count || quad + 1 >= self.glyph_units.len() || self.glyph_units[quad + 1] != self.glyph_units[quad];
+            if ends_unit {
+                ranges.push(start * 6..(quad + 1) * 6);
+                start = quad + 1;
+            }
+        }
+        ranges
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,6 +153,7 @@ impl LabelLayoutRequest {
 
 struct LineLayout {
     vertices: Vec<LabelVertex>,
+    units: Vec<i32>,
     min_x: f32,
     min_y: f32,
     max_x: f32,
@@ -147,37 +189,52 @@ fn trim_trailing(text: &str) -> &str {
     text.trim_end_matches(is_whitespace_or_newline)
 }
 
-/// The bold and the thin atlas, and the layout over them.
-#[derive(Debug, Clone, PartialEq)]
+/// The layout over a source of glyphs. Arithmetic alone, with no GPU and
+/// no state that changes, so the tile parse calls it from its own threads.
+#[derive(Clone)]
 pub struct TextLayout {
-    bold: FontAtlas,
-    thin: FontAtlas,
+    source: Arc<dyn GlyphSource>,
+}
+
+impl std::fmt::Debug for TextLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextLayout").field("source", &self.source.prepared_tile_identity()).finish()
+    }
 }
 
 impl TextLayout {
+    /// The layout over a bold and a thin baked atlas (`BakedGlyphSource`).
     pub fn new(bold: AtlasData, thin: AtlasData) -> TextLayout {
-        TextLayout { bold: FontAtlas::new(bold), thin: FontAtlas::new(thin) }
+        TextLayout::with_source(Arc::new(BakedGlyphSource::new(bold, thin)))
     }
 
-    pub fn atlas(&self, weight: LabelFontWeight) -> &FontAtlas {
-        match weight {
-            LabelFontWeight::Bold => &self.bold,
-            LabelFontWeight::Thin => &self.thin,
-        }
+    pub fn with_source(source: Arc<dyn GlyphSource>) -> TextLayout {
+        TextLayout { source }
+    }
+
+    pub fn source(&self) -> &Arc<dyn GlyphSource> {
+        &self.source
     }
 
     /// Atlas texels per em of a weight's atlas.
     pub fn atlas_em_texels(&self, weight: LabelFontWeight) -> f64 {
-        self.atlas(weight).info.size
+        f64::from(self.source.atlas_geometry(weight).em_texels)
     }
 
-    /// The code points either atlas carries, once each, ascending (the
-    /// Swift `VectorTileLabelGlyphCoverage(atlasData:thinAtlasData:)`).
-    pub fn code_points(&self) -> Vec<u32> {
-        let mut points: Vec<u32> = self.bold.code_points().chain(self.thin.code_points()).collect();
-        points.sort_unstable();
-        points.dedup();
-        points
+    /// Which names the layout's source can draw.
+    pub fn glyph_coverage(&self) -> GlyphCoverage {
+        self.source.glyph_coverage()
+    }
+
+    /// What tells the prepared tiles of this layout apart: the revision of
+    /// the layout itself and the source it sets text with
+    /// (`GlyphSource::prepared_tile_identity`), folded into one number.
+    pub fn prepared_tile_text_revision(&self) -> u32 {
+        let mut hash: u32 = 2_166_136_261;
+        for byte in format!("{}/{}", crate::PREPARED_TILE_TEXT_REVISION, self.source.prepared_tile_identity()).bytes() {
+            hash = (hash ^ u32::from(byte)).wrapping_mul(16_777_619);
+        }
+        hash
     }
 
     /// Lays a label out (the Swift `collectLabelVertices`): wrapped when the
@@ -194,49 +251,41 @@ impl TextLayout {
             }
         }
         match self.line_layout(text, request, 0.0) {
-            Some(line) => normalized(line.vertices, line.min_x, line.min_y, line.max_x, line.max_y, request.normalize_y),
+            Some(line) => normalized(line.vertices, line.units, line.min_x, line.min_y, line.max_x, line.max_y, request.normalize_y),
             None => TextMetrics::default(),
         }
     }
 
-    /// The advance a character takes: a code point the atlas lacks takes a quarter em.
-    fn advance(atlas: &FontAtlas, glyph: Option<&LayoutGlyph>, scale: f32, letter_spacing: f32) -> f32 {
-        match glyph {
-            Some(g) => g.advance * scale + letter_spacing * scale,
-            None => atlas.metrics.em_size as f32 * scale * 0.25 + letter_spacing * scale,
-        }
-    }
-
     fn line_layout(&self, text: &str, request: &LabelLayoutRequest, baseline_y: f32) -> Option<LineLayout> {
-        let atlas = self.atlas(request.weight);
         let scale = request.scale;
         let index = request.label_index;
-        let mut vertices = Vec::with_capacity(text.len() * 6);
-        let mut x = 0.0f32;
+        let mut glyphs = Vec::with_capacity(text.len());
+        self.source.shape(text, request.weight, request.letter_spacing, &mut glyphs);
+        let mut vertices = Vec::with_capacity(glyphs.len() * 6);
+        let mut units = Vec::with_capacity(glyphs.len());
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
-        for c in text.chars() {
-            if c == '\n' {
-                continue;
-            }
-            let glyph = atlas.glyph(c as u32);
-            let (Some(g), Some(uv)) = (glyph, glyph.and_then(|g| g.uv)) else {
-                x += Self::advance(atlas, glyph, scale, request.letter_spacing);
+        for glyph in &glyphs {
+            let Some(picture) = glyph.picture else {
                 continue;
             };
-            let left = x + g.plane_left * scale;
-            let bottom = baseline_y + g.plane_bottom * scale;
-            let right = left + (g.plane_right - g.plane_left) * scale;
-            let top = bottom + (g.plane_top - g.plane_bottom) * scale;
-            let [u0, v0, u1, v1] = uv;
+            let [plane_left, plane_bottom, plane_right, plane_top] = picture.plane;
+            let left = (glyph.position[0] + plane_left) * scale;
+            let bottom = baseline_y + (glyph.position[1] + plane_bottom) * scale;
+            let right = left + (plane_right - plane_left) * scale;
+            let top = bottom + (plane_top - plane_bottom) * scale;
+            // A picture with no place yet: its corners in its own texels, rows from the top.
+            let [u0, v0, u1, v1] = picture.atlas_uv.unwrap_or([0.0, picture.texels[1], picture.texels[0], 0.0]);
+            let key = glyph.key.0;
+            let vertex = |x: f32, y: f32, u: f32, v: f32| LabelVertex { position: [x, y], uv: [u, v], label_index: index, glyph: key, sprite_uv: [0.0, 0.0] };
             vertices.extend_from_slice(&[
-                LabelVertex::new([left, bottom], [u0, v0], index),
-                LabelVertex::new([right, bottom], [u1, v0], index),
-                LabelVertex::new([left, top], [u0, v1], index),
-                LabelVertex::new([right, bottom], [u1, v0], index),
-                LabelVertex::new([right, top], [u1, v1], index),
-                LabelVertex::new([left, top], [u0, v1], index),
+                vertex(left, bottom, u0, v0),
+                vertex(right, bottom, u1, v0),
+                vertex(left, top, u0, v1),
+                vertex(right, bottom, u1, v0),
+                vertex(right, top, u1, v1),
+                vertex(left, top, u0, v1),
             ]);
-            x += Self::advance(atlas, Some(g), scale, request.letter_spacing);
+            units.push(glyph.unit);
             min_x = min_x.min(left);
             min_y = min_y.min(bottom);
             max_x = max_x.max(right);
@@ -245,7 +294,7 @@ impl TextLayout {
         if vertices.is_empty() || ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite()) {
             return None;
         }
-        Some(LineLayout { vertices, min_x, min_y, max_x, max_y })
+        Some(LineLayout { vertices, units, min_x, min_y, max_x, max_y })
     }
 
     fn wrapped_label_vertices(&self, text: &str, request: &LabelLayoutRequest, wrap: &LabelWrapOptions) -> TextMetrics {
@@ -254,13 +303,17 @@ impl TextLayout {
             return TextMetrics::default();
         }
         let scale = request.scale;
-        let line_advance = (self.atlas(request.weight).metrics.line_height as f32 * scale).max(scale);
+        let line_advance = (self.source.line_metrics(request.weight).line_height * scale).max(scale);
         let layouts: Vec<LineLayout> = lines.iter().enumerate().filter_map(|(i, line)| self.line_layout(line, request, -(i as f32) * line_advance)).collect();
         if layouts.is_empty() {
             return TextMetrics::default();
         }
         let total_width = layouts.iter().map(LineLayout::width).fold(0.0f32, f32::max);
         let mut vertices = Vec::with_capacity(layouts.iter().map(|l| l.vertices.len()).sum());
+        // A unit is counted along its own line: the lines' units are told
+        // apart by where the line before them ended.
+        let mut units: Vec<i32> = Vec::new();
+        let mut unit_base = 0i32;
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
         for layout in &layouts {
             let origin = match wrap.alignment {
@@ -269,34 +322,29 @@ impl TextLayout {
                 LabelTextAlignment::Right => total_width - layout.width(),
             };
             let offset = origin - layout.min_x;
-            vertices.extend(layout.vertices.iter().map(|v| LabelVertex::new([v.position[0] + offset, v.position[1]], v.uv, v.label_index)));
+            vertices.extend(layout.vertices.iter().map(|v| LabelVertex { position: [v.position[0] + offset, v.position[1]], ..*v }));
+            units.extend(layout.units.iter().map(|unit| unit + unit_base));
+            unit_base += layout.units.iter().copied().max().unwrap_or(-1) + 1;
             min_x = min_x.min(layout.min_x + offset);
             min_y = min_y.min(layout.min_y);
             max_x = max_x.max(layout.max_x + offset);
             max_y = max_y.max(layout.max_y);
         }
-        normalized(vertices, min_x, min_y, max_x, max_y, request.normalize_y)
+        normalized(vertices, units, min_x, min_y, max_x, max_y, request.normalize_y)
     }
 
     /// The width a text's glyphs span on one line, zero for one that draws nothing.
     pub fn measure_width(&self, text: &str, scale: f32, weight: LabelFontWeight, letter_spacing: f32) -> f32 {
-        let atlas = self.atlas(weight);
-        let mut x = 0.0f32;
+        let mut glyphs = Vec::with_capacity(text.len());
+        self.source.shape(text, weight, letter_spacing, &mut glyphs);
         let (mut min_x, mut max_x) = (f32::MAX, -f32::MAX);
-        for c in text.chars() {
-            if c == '\n' {
-                continue;
+        for glyph in &glyphs {
+            if let Some(picture) = glyph.picture {
+                min_x = min_x.min((glyph.position[0] + picture.plane[0]) * scale);
+                max_x = max_x.max((glyph.position[0] + picture.plane[2]) * scale);
             }
-            let glyph = atlas.glyph(c as u32);
-            if let Some(g) = glyph
-                && g.uv.is_some()
-            {
-                min_x = min_x.min(x + g.plane_left * scale);
-                max_x = max_x.max(x + g.plane_right * scale);
-            }
-            x += Self::advance(atlas, glyph, scale, letter_spacing);
         }
-        if min_x.is_finite() && max_x.is_finite() { (max_x - min_x).max(0.0) } else { 0.0 }
+        if min_x.is_finite() && max_x.is_finite() && min_x <= max_x { (max_x - min_x).max(0.0) } else { 0.0 }
     }
 
     /// The text broken into at most `max_lines` lines no wider than the
@@ -305,7 +353,7 @@ impl TextLayout {
     /// space there.
     fn wrapped_lines(&self, text: &str, request: &LabelLayoutRequest, wrap: &LabelWrapOptions) -> Vec<String> {
         let max_lines = wrap.max_lines.max(1);
-        let segments = wrap_segments(text);
+        let segments = wrap_segments(text, &self.source.extra_line_breaks(text));
         if segments.is_empty() {
             return if text.is_empty() { Vec::new() } else { vec![text.to_string()] };
         }
@@ -372,11 +420,19 @@ impl TextLayout {
     }
 }
 
-/// The text cut after every whitespace and hyphen, a line break its own segment.
-fn wrap_segments(text: &str) -> Vec<WrapSegment<'_>> {
+/// The text cut after every whitespace and hyphen, and before every
+/// character of `extra_breaks` (offsets in characters: where the source
+/// lets a line break besides, between the words of a script written
+/// without spaces), a line break its own segment.
+fn wrap_segments<'a>(text: &'a str, extra_breaks: &[usize]) -> Vec<WrapSegment<'a>> {
+    let extra_breaks: HashSet<usize> = extra_breaks.iter().copied().collect();
     let mut segments = Vec::new();
     let mut start = 0;
-    for (i, c) in text.char_indices() {
+    for (offset, (i, c)) in text.char_indices().enumerate() {
+        if start < i && extra_breaks.contains(&offset) {
+            segments.push(WrapSegment::Text(&text[start..i]));
+            start = i;
+        }
         if c == '\n' {
             if start < i {
                 segments.push(WrapSegment::Text(&text[start..i]));
@@ -398,7 +454,7 @@ fn wrap_segments(text: &str) -> Vec<WrapSegment<'_>> {
 }
 
 /// The box of the vertices moved to start at x zero, and at y zero when asked.
-fn normalized(mut vertices: Vec<LabelVertex>, min_x: f32, min_y: f32, max_x: f32, max_y: f32, normalize_y: bool) -> TextMetrics {
+fn normalized(mut vertices: Vec<LabelVertex>, glyph_units: Vec<i32>, min_x: f32, min_y: f32, max_x: f32, max_y: f32, normalize_y: bool) -> TextMetrics {
     if vertices.is_empty() || ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite()) {
         return TextMetrics::default();
     }
@@ -409,5 +465,5 @@ fn normalized(mut vertices: Vec<LabelVertex>, min_x: f32, min_y: f32, max_x: f32
             v.position[1] -= shift_y;
         }
     }
-    TextMetrics { width: (max_x - min_x).max(0.0), height: (max_y - min_y).max(0.0), vertices }
+    TextMetrics { width: (max_x - min_x).max(0.0), height: (max_y - min_y).max(0.0), vertices, glyph_units }
 }

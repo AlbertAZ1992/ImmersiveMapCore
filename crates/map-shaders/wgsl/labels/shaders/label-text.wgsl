@@ -126,8 +126,14 @@ struct LabelVertexOut {
     @location(4) @interpolate(flat) anchorDepth: f32,
 }
 
-// The distance range the atlases were generated with, in texels.
-const kLabelDistanceRange: f32 = 24.0;
+// The distance range of the glyph atlas, in texels: the baked atlases'
+// unless a pipeline says another's (`GlyphAtlasGeometry`).
+override kLabelDistanceRange: f32 = 24.0;
+// The channels a glyph's distance is read from. 4: the baked atlases, the
+// fill from the median of the three colour channels and the halo from the
+// alpha. 1: an atlas whose glyphs are drawn as the map shows them, one
+// field in the red channel for both.
+override kLabelFieldChannels: u32 = 4u;
 const kLabelFillDepth: f32 = 0.99999976;
 const kLabelHaloDepth: f32 = 0.99999988;
 
@@ -216,10 +222,14 @@ fn shadeGlyph(sdfPxDist: f32, fillPxDist: f32, strokeWidthPx: f32, draw: LabelDr
     return out;
 }
 
-/// The median of the three MSDF channels and the plain SDF in alpha, both
-/// centred on the edge.
+/// The distance the fill is cut from and the distance the halo is, both
+/// centred on the edge: the median of the three MSDF channels and the plain
+/// SDF in alpha, or the one field of a one-channel atlas for both.
 fn sampleGlyphDistances(uv: vec2f) -> vec2f {
     let texel = textureSample(atlas, atlasSampler, uv);
+    if (kLabelFieldChannels == 1u) {
+        return vec2f(texel.r - 0.5);
+    }
     let msdf = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
     return vec2f(msdf, texel.a - 0.5);
 }

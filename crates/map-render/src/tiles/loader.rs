@@ -165,8 +165,8 @@ fn parser(settings: &ParseSettings, labels: bool, deepest_zoom: i32) -> TileMvtP
         TileStyle::Night => ProtomapsBasemapMapStyle::night(),
     };
     let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
-    let glyphs = if labels { text_layout::bundled().code_points() } else { Vec::new() };
-    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), GlyphCoverage::new(glyphs), &settings.labels.language, settings.labels.fallback_policy);
+    let coverage = if labels { text_layout::bundled().glyph_coverage() } else { GlyphCoverage::new([]) };
+    let decisions = TileLabelDecisions::new(runtime.style.as_ref(), coverage, &settings.labels.language, settings.labels.fallback_policy);
     let options = TileParseOptions { building_deepest_source_zoom: Some(deepest_zoom), ..TileParseOptions::basic(labels, super::buildings::MINIMUM_SOURCE_ZOOM) };
     TileMvtParser::new(runtime, decisions, options)
 }

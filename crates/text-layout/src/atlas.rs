@@ -85,6 +85,8 @@ pub struct LayoutGlyph {
     pub plane_top: f32,
     /// The atlas UVs (left, bottom, right, top), `None` for a glyph that only advances.
     pub uv: Option<[f32; 4]>,
+    /// The size of the glyph's picture in the atlas, in texels.
+    pub texels: [f32; 2],
 }
 
 /// One weight's atlas, ready for the layout: the em metrics and the glyphs
@@ -111,7 +113,8 @@ impl FontAtlas {
                 let uv = g.atlas_bounds.map(|b| {
                     [b.left as f32 / width, 1.0 - b.bottom as f32 / height, b.right as f32 / width, 1.0 - b.top as f32 / height]
                 });
-                LayoutGlyph { unicode: g.unicode, advance: g.advance as f32, plane_left, plane_bottom, plane_right, plane_top, uv }
+                let texels = g.atlas_bounds.map_or([0.0, 0.0], |b| [(b.right - b.left) as f32, (b.top - b.bottom) as f32]);
+                LayoutGlyph { unicode: g.unicode, advance: g.advance as f32, plane_left, plane_bottom, plane_right, plane_top, uv, texels }
             })
             .collect();
         // A code point listed twice keeps its last entry, as the Swift lookup table does.
