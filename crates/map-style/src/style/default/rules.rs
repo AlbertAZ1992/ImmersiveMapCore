@@ -29,7 +29,7 @@ pub struct ProtomapsBasemapDefaultMapStyle {
 }
 
 impl ProtomapsBasemapDefaultMapStyle {
-    pub const IMPLEMENTATION_REVISION: u32 = 28;
+    pub const IMPLEMENTATION_REVISION: u32 = 29;
 
     /// The style draws what the tile carries and adds no zoom gate of its
     /// own: the basemap already thins every layer per tile level, so a

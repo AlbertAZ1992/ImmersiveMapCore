@@ -25,6 +25,9 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         }
         let features = &self.theme.features;
+        if features.building_fill_color[3] <= 0.0 {
+            return FeatureStyle::Hidden;
+        }
         if !features.building_extrusion {
             // The same fill an extrusion draws under itself, and nothing
             // rises: how buildings draw on the globe, now on the plane too.

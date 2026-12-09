@@ -784,6 +784,18 @@ fn buildings_draw_on_every_tile_and_an_address_point_is_a_house_number() {
     let extrusion = taller_building.extrusion_style().unwrap();
     assert_eq!(extrusion.fallback_height, 12.0);
     assert_eq!(extrusion.height_scale, 10.0);
+
+    // Transparent building fill hides footprints completely so ground flattening never punches holes in landuse.
+    let hidden_buildings = ProtomapsBasemapDefaultMapStyle::new(
+        ProtomapsBasemapTheme::default().with_features(|features| {
+            features.building_extrusion = false;
+            features.building_fill_color[3] = 0.0;
+        }),
+    );
+    assert_eq!(
+        make(&hidden_buildings, "buildings", Some("building"), None, None, 15, FeatureGeometry::Polygon, &[]),
+        FeatureStyle::Hidden,
+    );
 }
 
 #[test]
