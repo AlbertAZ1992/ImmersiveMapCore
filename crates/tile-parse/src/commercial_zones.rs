@@ -186,7 +186,7 @@ pub fn append_synthesized_commercial_zones(
             continue;
         }
         let s = block_score[b];
-        if s >= 2.2 && s >= 0.20 * (cells as f32).sqrt() {
+        if s >= 4.2 && s >= 0.42 * (cells as f32).sqrt() {
             block_active[b] = true;
             any_active = true;
         }

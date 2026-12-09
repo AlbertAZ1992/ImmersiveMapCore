@@ -122,14 +122,13 @@ impl ProtomapsBasemapDefaultMapStyle {
             }
             "landuse" => self.landuse_style(kind.or(class), z),
             "park" => {
-                if data.geometry != FeatureGeometry::Polygon {
+                if data.geometry != FeatureGeometry::Polygon || z >= 11 {
                     return FeatureStyle::Hidden;
                 }
-                let mapped = match class.or(subclass) {
-                    Some("national_park" | "nature_reserve" | "protected_area") => Some("protected_area"),
-                    _ => Some("park"),
-                };
-                self.landuse_style(mapped, z)
+                match class.or(subclass) {
+                    Some("national_park" | "nature_reserve") => self.landuse_style(Some("protected_area"), z),
+                    _ => FeatureStyle::Hidden,
+                }
             }
             "aeroway" => match data.geometry {
                 FeatureGeometry::Polygon => self.painted_style(21, |layers| layers.aeroway, ZoomFade::NONE),
