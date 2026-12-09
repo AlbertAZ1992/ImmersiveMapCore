@@ -1496,6 +1496,8 @@ message LabelSettings {
   optional LandmarkSettings landmarks = 5;
   optional LabelBaseSettings base = 6;
   optional LabelRoadSettings road = 7;
+  // Where the text's glyphs come from. The system's fonts by default.
+  optional LabelGlyphs glyphs = 8;
 }
 
 // The language the map's names are shown in, by its code (`"en"`, `"pl"`,
@@ -2584,4 +2586,20 @@ enum TileGridSelectionMode {
   TILE_GRID_SELECTION_MODE_UNSPECIFIED = 0;
   TILE_GRID_SELECTION_MODE_MULTIPLE = 1 [(literal) = "multiple"];
   TILE_GRID_SELECTION_MODE_SINGLE = 2 [(literal) = "single"];
+}
+
+// Where the glyphs of the map's text come from.
+//
+// - `system`: the system's fonts, which draw a name in every script the
+//   system has a font for: Chinese, Arabic or Hindi as the system writes
+//   them. The glyphs are drawn as the map first shows them, and nothing of
+//   them ships with the page. The text looks as the system's does, so it
+//   differs from one system to another. The default. A browser whose
+//   workers have no canvas (no `OffscreenCanvas`) gets the baked glyphs.
+// - `baked`: the two atlases shipped with the package, Noto Sans in Latin
+//   and Cyrillic, the same on every system.
+enum LabelGlyphs {
+  LABEL_GLYPHS_UNSPECIFIED = 0;
+  LABEL_GLYPHS_SYSTEM = 1 [(literal) = "system"];
+  LABEL_GLYPHS_BAKED = 2 [(literal) = "baked"];
 }
