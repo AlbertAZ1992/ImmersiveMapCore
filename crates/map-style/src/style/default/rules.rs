@@ -29,7 +29,7 @@ pub struct ProtomapsBasemapDefaultMapStyle {
 }
 
 impl ProtomapsBasemapDefaultMapStyle {
-    pub const IMPLEMENTATION_REVISION: u32 = 29;
+    pub const IMPLEMENTATION_REVISION: u32 = 30;
 
     /// The style draws what the tile carries and adds no zoom gate of its
     /// own: the basemap already thins every layer per tile level, so a
@@ -126,7 +126,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 if data.geometry == FeatureGeometry::Point {
                     return self.address_label_style(data.facts);
                 }
-                self.building_style(data.facts)
+                self.building_style(data.facts, kind_detail)
             }
             "roads" => {
                 let ground = RoadFacts::ground();

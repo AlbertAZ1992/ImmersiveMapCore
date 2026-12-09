@@ -64,7 +64,7 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// is too narrow for an edge to read, and the kerb only muddies the
     /// antialiasing. The casing pass carries it as its fade band, so it
     /// eases in over the following zoom level, continuous with the camera.
-    pub const CASING_MINIMUM_CAMERA_ZOOM: i32 = 16;
+    pub const CASING_MINIMUM_CAMERA_ZOOM: i32 = 13;
 
     /// The casing of a road's symbol, per side, in points: the same margin
     /// the theme's casing switch (`RoadMetrics::draws_casing`) adds around
@@ -309,9 +309,9 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// `color` with the tunnel opacity in place of its own alpha.
+    /// `color` with the tunnel opacity scaled over its own alpha.
     pub fn tunnel_tone(color: Float4) -> Float4 {
-        [color[0], color[1], color[2], Self::TUNNEL_FILL_OPACITY]
+        [color[0], color[1], color[2], color[3] * Self::TUNNEL_FILL_OPACITY]
     }
 
     /// A fade in over the one zoom level from `start_zoom`, what a road's
@@ -486,6 +486,13 @@ impl ProtomapsBasemapDefaultMapStyle {
         let casing_pass = (casing && !tunnel && self.theme.road_metrics.draws_casing).then(|| {
             let casing_width_points = symbol_width_points + casing_margin_points;
             let casing_width = casing_width_points as f64 * FeatureStyle::POINT_LOCKED_RIBBON_UNITS_PER_POINT;
+            let default_casing = RoadLayerStyles::default().casing;
+            let configured_casing = self.theme.layers.roads.casing;
+            let resolved_casing = if configured_casing != default_casing {
+                configured_casing
+            } else {
+                Self::road_casing_color(fill_color)
+            };
             LinePass {
                 zoom_fade: Self::class_zoom_fade(Self::CASING_MINIMUM_CAMERA_ZOOM),
                 line_width_points: casing_width_points,
@@ -493,7 +500,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 point_width_ramp: Some(casing_ramp),
                 ..LinePass::new(
                     Self::road_casing_key(fill_key),
-                    Self::road_casing_color(fill_color),
+                    resolved_casing,
                     Self::road_geometry(casing_width),
                 )
             }
@@ -587,8 +594,11 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// line in a tunnel (most of a subway) takes the tunnel opacity of a
     /// road, so it shows where it runs without reading as surface track.
     pub fn rail_style(&self, tunnel: bool) -> FeatureStyle {
-        let ribbon_width = Self::RAIL_WIDTH_POINTS as f64 * FeatureStyle::POINT_LOCKED_RIBBON_UNITS_PER_POINT;
         let rail = self.theme.layers.roads.rail;
+        if rail[3] <= 0.0 {
+            return FeatureStyle::Hidden;
+        }
+        let ribbon_width = Self::RAIL_WIDTH_POINTS as f64 * FeatureStyle::POINT_LOCKED_RIBBON_UNITS_PER_POINT;
         FeatureStyle::Road(RoadStyle {
             fill: Some(LinePass {
                 zoom_fade: Self::ROAD_ZOOM_FADE,

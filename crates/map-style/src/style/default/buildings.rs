@@ -20,7 +20,7 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// A footprint on every tile that ships one: the basemap's merged blocks
     /// of z12 and z13 draw too, flat or raised as the engine's building
     /// coverage decides.
-    pub fn building_style(&self, facts: &FeatureFacts<'_>) -> FeatureStyle {
+    pub fn building_style(&self, facts: &FeatureFacts<'_>, kind_detail: Option<&str>) -> FeatureStyle {
         if facts.building().is_none() {
             return FeatureStyle::Hidden;
         }
@@ -29,6 +29,41 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         }
         if !features.building_extrusion {
+            let layers = &self.theme.layers;
+            if layers.commercial != layers.industrial
+                && matches!(
+                    kind_detail,
+                    Some(
+                        "commercial"
+                            | "retail"
+                            | "office"
+                            | "hotel"
+                            | "supermarket"
+                            | "department_store"
+                            | "mall"
+                            | "kiosk"
+                    )
+                )
+            {
+                return FeatureStyle::Fill(FillStyle::new(41, layers.commercial));
+            }
+            if layers.civic != layers.industrial
+                && matches!(
+                    kind_detail,
+                    Some(
+                        "civic"
+                            | "government"
+                            | "public"
+                            | "hospital"
+                            | "school"
+                            | "university"
+                            | "college"
+                            | "train_station"
+                    )
+                )
+            {
+                return FeatureStyle::Fill(FillStyle::new(42, layers.civic));
+            }
             // The same fill an extrusion draws under itself, and nothing
             // rises: how buildings draw on the globe, now on the plane too.
             return FeatureStyle::Fill(FillStyle::new(40, features.building_fill_color));

@@ -255,15 +255,15 @@ fn the_overview_stroke_is_a_line_below_the_road_path_zoom_and_a_road_from_it() {
 /// band, while the fill keeps the road band.
 #[test]
 fn the_casing_carries_its_zoom_as_the_fade_band() {
-    assert_eq!(ProtomapsBasemapDefaultMapStyle::CASING_MINIMUM_CAMERA_ZOOM, 16);
+    assert_eq!(ProtomapsBasemapDefaultMapStyle::CASING_MINIMUM_CAMERA_ZOOM, 13);
     assert!(pass_of(&road_of(&default_style(), "motorway", 14), RoadPassRole::Casing).is_none());
     let cased = ProtomapsBasemapDefaultMapStyle::new(ProtomapsBasemapTheme::default().with_road_metrics(|metrics| metrics.draws_casing = true));
     let street = road_of(&cased, "motorway", 14);
     let casing = pass_of(&street, RoadPassRole::Casing).unwrap();
     let fill = pass_of(&street, RoadPassRole::Fill).unwrap();
-    assert_eq!(casing.zoom_fade, ZoomFade::fade_in(16.0, 17.0));
-    assert_eq!(casing.zoom_fade.alpha(15.99), 0.0);
-    assert_eq!(casing.zoom_fade.alpha(17.0), 1.0);
+    assert_eq!(casing.zoom_fade, ZoomFade::fade_in(13.0, 14.0));
+    assert_eq!(casing.zoom_fade.alpha(12.99), 0.0);
+    assert_eq!(casing.zoom_fade.alpha(14.0), 1.0);
     assert_eq!(fill.zoom_fade, ProtomapsBasemapDefaultMapStyle::ROAD_ZOOM_FADE);
 }
 
