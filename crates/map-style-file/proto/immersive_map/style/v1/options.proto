@@ -1,0 +1,46 @@
+// The options the .imstyle schema annotates itself with. A port reads them
+// from the schema to check a file and to build an editor's controls: the
+// schema is the one place a setting's range is written.
+syntax = "proto3";
+
+package immersive_map.style.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// The values a number may take, both bounds included. A bound left out is
+// open. On a field of `ZoomCurve` it holds for the value of every stop.
+message Range {
+  optional double min = 1;
+  optional double max = 2;
+}
+
+extend google.protobuf.FieldOptions {
+  // The range of a number, or of a curve's values.
+  Range range = 51001;
+  // The engine's `kind` of a union's variant (`CameraBoundsEdgeBehavior`).
+  string variant = 51002;
+}
+
+extend google.protobuf.OneofOptions {
+  // A oneof of `<name>_null` and `<name>_value`: a setting that may be null.
+  bool nullable = 51101;
+  // The setting's name in the engine, where it is not the oneof's name in
+  // lower camel case (`tileArchiveURL`).
+  string key = 51102;
+}
+
+extend google.protobuf.MessageOptions {
+  // A message whose only content is the oneof `kind`, one variant per
+  // engine `kind`: a variant other than the default's is written whole.
+  bool union = 51201;
+}
+
+extend google.protobuf.EnumOptions {
+  // The enum stands for numbers (`PinSize`): each value's literal is one.
+  bool numeric = 51301;
+}
+
+extend google.protobuf.EnumValueOptions {
+  // The engine's value the enum value stands for (`"topLeading"`, `"24"`).
+  string literal = 51401;
+}

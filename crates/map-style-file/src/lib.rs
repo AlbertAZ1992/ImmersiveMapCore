@@ -1,0 +1,183 @@
+//! The .imstyle file: the map's settings as protobuf, the four bytes `IMST`
+//! and then a `StyleFile` (`proto/immersive_map/style/v1`).
+//!
+//! The schema in `proto/` is the one description of the file. Every port
+//! reads and checks a file by it: this crate in Rust, the web engine through
+//! the table `schema_json` writes (its `core-sync` copies it into the
+//! package). A setting's range is an option on its field, so the check here,
+//! the web engine's and a studio's slider all take it from one place.
+//!
+//! The settings a file holds are those that differ from the engine's
+//! defaults. This crate has no defaults: it reads, writes and checks a file,
+//! and turns its settings into the engine's shape (`to_engine_json`), a patch
+//! an engine merges into its defaults.
+
+mod check;
+mod engine_json;
+mod schema;
+
+pub use check::{Problem, check};
+pub use engine_json::{from_engine_json, to_engine_json};
+pub use schema::{pool, schema_docs_json, schema_json, settings_descriptor, style_file_descriptor};
+
+use prost::Message;
+use prost_reflect::{DynamicMessage, Value};
+
+/// The four bytes an .imstyle file starts with.
+pub const MAGIC: [u8; 4] = *b"IMST";
+
+/// The layout this crate reads and writes: `StyleFile.format_version`.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The example of the tests, `tests/data`: a file and the settings in it as
+/// the engine's patch. Every port's tests read this file and write these
+/// settings to the same bytes.
+pub mod example {
+    /// The file this crate writes of `PATCH`, engine version "0.5.0".
+    pub const FILE: &[u8] = include_bytes!("../tests/data/example.imstyle");
+    /// The settings in it, as `to_engine_json` gives them.
+    pub const PATCH: &str = include_str!("../tests/data/example.json");
+}
+
+/// A file carried in a style file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// A style file read: the settings that differ from the defaults, as a
+/// `Settings` message of the schema, and the files it carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleFile {
+    /// The engine that wrote it ("0.5.0"), for the record.
+    pub engine_version: String,
+    pub settings: DynamicMessage,
+    pub assets: Vec<Asset>,
+}
+
+impl StyleFile {
+    /// A file of no changes: every setting the default.
+    pub fn new(engine_version: impl Into<String>) -> Self {
+        Self {
+            engine_version: engine_version.into(),
+            settings: DynamicMessage::new(settings_descriptor()),
+            assets: Vec::new(),
+        }
+    }
+}
+
+/// Why a file could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadError {
+    /// It does not start with `IMST`: not a style file.
+    NotAStyleFile,
+    /// The protobuf after the magic does not decode.
+    Malformed(String),
+    /// A layout this crate does not know: a later one, or none.
+    UnsupportedFormatVersion(u32),
+    /// It decodes, but holds values the schema does not allow.
+    Invalid(Vec<Problem>),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAStyleFile => write!(f, "not an .imstyle file: it does not start with IMST"),
+            Self::Malformed(why) => write!(f, "the .imstyle file is damaged: {why}"),
+            Self::UnsupportedFormatVersion(v) => write!(
+                f,
+                "the .imstyle file is of format {v}, this reader knows {FORMAT_VERSION}"
+            ),
+            Self::Invalid(problems) => {
+                write!(f, "the .imstyle file holds values out of their range:")?;
+                for p in problems {
+                    write!(f, "\n  {p}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// Reads a style file and checks it against the schema.
+pub fn read(bytes: &[u8]) -> Result<StyleFile, ReadError> {
+    let body = bytes.strip_prefix(&MAGIC).ok_or(ReadError::NotAStyleFile)?;
+    let message = DynamicMessage::decode(style_file_descriptor(), body)
+        .map_err(|e| ReadError::Malformed(e.to_string()))?;
+    let field = |name: &str| {
+        message
+            .get_field_by_name(name)
+            .expect("a field of StyleFile")
+    };
+    let format_version = field("format_version").as_u32().unwrap_or(0);
+    if format_version != FORMAT_VERSION {
+        return Err(ReadError::UnsupportedFormatVersion(format_version));
+    }
+    let engine_version = field("engine_version")
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let settings = match field("settings").as_ref() {
+        Value::Message(m) => m.clone(),
+        _ => DynamicMessage::new(settings_descriptor()),
+    };
+    let mut assets = Vec::new();
+    for item in field("assets").as_list().unwrap_or_default() {
+        let m = item.as_message().expect("an Asset");
+        let get = |name: &str| m.get_field_by_name(name).expect("a field of Asset");
+        assets.push(Asset {
+            name: get("name").as_str().unwrap_or_default().to_owned(),
+            media_type: get("media_type").as_str().unwrap_or_default().to_owned(),
+            data: get("data")
+                .as_bytes()
+                .map(|b| b.to_vec())
+                .unwrap_or_default(),
+        });
+    }
+    let file = StyleFile {
+        engine_version,
+        settings,
+        assets,
+    };
+    let problems = check(&file);
+    if problems.is_empty() {
+        Ok(file)
+    } else {
+        Err(ReadError::Invalid(problems))
+    }
+}
+
+/// Writes a style file: the magic, then the message.
+pub fn write(file: &StyleFile) -> Vec<u8> {
+    let descriptor = style_file_descriptor();
+    let mut message = DynamicMessage::new(descriptor.clone());
+    message.set_field_by_name("format_version", Value::U32(FORMAT_VERSION));
+    message.set_field_by_name("engine_version", Value::String(file.engine_version.clone()));
+    message.set_field_by_name("settings", Value::Message(file.settings.clone()));
+    let asset_descriptor = descriptor
+        .get_field_by_name("assets")
+        .expect("assets")
+        .kind()
+        .as_message()
+        .expect("Asset")
+        .clone();
+    let assets = file
+        .assets
+        .iter()
+        .map(|a| {
+            let mut m = DynamicMessage::new(asset_descriptor.clone());
+            m.set_field_by_name("name", Value::String(a.name.clone()));
+            m.set_field_by_name("media_type", Value::String(a.media_type.clone()));
+            m.set_field_by_name("data", Value::Bytes(a.data.clone().into()));
+            Value::Message(m)
+        })
+        .collect();
+    message.set_field_by_name("assets", Value::List(assets));
+    let mut out = MAGIC.to_vec();
+    out.extend(message.encode_to_vec());
+    out
+}

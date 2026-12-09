@@ -1,0 +1,66 @@
+// The small value types the settings are made of. Each is a whole value:
+// all its fields are written, none falls back to a default.
+syntax = "proto3";
+
+package immersive_map.style.v1;
+
+import "immersive_map/style/v1/options.proto";
+
+// A colour, RGB in 0...1.
+message Rgb {
+  double r = 1 [(range) = { min: 0, max: 1 }];
+  double g = 2 [(range) = { min: 0, max: 1 }];
+  double b = 3 [(range) = { min: 0, max: 1 }];
+}
+
+// A colour with its opacity, RGBA in 0...1.
+message Rgba {
+  double r = 1 [(range) = { min: 0, max: 1 }];
+  double g = 2 [(range) = { min: 0, max: 1 }];
+  double b = 3 [(range) = { min: 0, max: 1 }];
+  double a = 4 [(range) = { min: 0, max: 1 }];
+}
+
+// A direction or a point in three dimensions.
+message Vector3 {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+// Two numbers, `[first, second]` in the engine.
+message Pair {
+  double first = 1;
+  double second = 2;
+}
+
+// A value that follows the camera zoom: its stops, `{ zoom: value }` in the
+// engine, blended between. At least one stop, each zoom once.
+message ZoomCurve {
+  repeated ZoomCurveStop stops = 1;
+}
+
+message ZoomCurveStop {
+  double zoom = 1 [(range) = { min: 0, max: 24 }];
+  double value = 2;
+}
+
+// Numbers by number, `{ 14: 2 }` in the engine.
+message NumberMap {
+  repeated NumberMapEntry entries = 1;
+}
+
+message NumberMapEntry {
+  double key = 1;
+  double value = 2;
+}
+
+// Strings by name, `{ "Authorization": "…" }` in the engine.
+message StringMap {
+  map<string, string> entries = 1;
+}
+
+// A list of strings, replaced whole.
+message StringList {
+  repeated string items = 1;
+}

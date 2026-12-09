@@ -25,6 +25,7 @@ It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb)
 | `map-render` | The native renderer: the tiles loaded by address, the hosted ones by default, or from a PMTiles archive (a file, or HTTP range requests), with a cache on disk, parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`: the ground and the roads, the labels, the buildings. A host hands it a surface and the gestures. Not built for WebAssembly. |
 | `map-shaders` | The map's WGSL shaders, the one copy the web and the native renderer read, and the rule that puts a module together from the files it requires. |
 | `map-assets` | The files the ports read that are not code, one copy each: the overview archive of the globe, laid into the tiles of zooms 0 to 7, the label atlases and the POI sprites, and the tree model. |
+| `map-style-file` | The .imstyle file, the map's settings as protobuf: the schema in `proto/` (the one description every port reads and checks a file by, each setting's range in it), the read, the write and the check of a file, and the schema's table for the ports without protobuf reflection. |
 
 The shaders are the one part that is not Rust. They live in `crates/map-shaders/wgsl`, at the paths they have in ImmersiveMap Web's `packages/immersive-map/src`, and a shader is changed here, never in a port. The crate's tests run every module, in each of its clip-distance variants, through naga's parser and validator.
 

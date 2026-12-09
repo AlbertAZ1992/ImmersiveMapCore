@@ -1,0 +1,32 @@
+// An .imstyle file: the four bytes "IMST", then a StyleFile.
+//
+// The settings in it are the ones that differ from the engine's defaults:
+// a setting it does not hold is the default of the engine that reads it.
+// It is made and changed in the studio (immersivemap.dev/studio/), and an
+// engine takes it whole: ImmersiveMapSettings.fromStyleFile(bytes).
+syntax = "proto3";
+
+package immersive_map.style.v1;
+
+import "immersive_map/style/v1/settings.proto";
+
+message StyleFile {
+  // The version of this layout, 1. A reader refuses a later one.
+  uint32 format_version = 1;
+  // The version of the engine that wrote the file ("0.5.0"), for the record:
+  // it does not change how the file is read.
+  string engine_version = 2;
+  // The settings that differ from the defaults.
+  Settings settings = 3;
+  // Files the settings name, carried in the file. None is read yet.
+  repeated Asset assets = 4;
+}
+
+// A file carried in the style file.
+message Asset {
+  // The name the settings refer to it by, unique in the file.
+  string name = 1;
+  // Its media type ("image/png").
+  string media_type = 2;
+  bytes data = 3;
+}
