@@ -254,23 +254,23 @@ fn shoreline_passes(fill: &FillStyle, tile_zoom: i32) -> (u8, Option<u8>, LinePa
 
     let (rim_color, shelf_color) = if lum < 0.35 {
         (
-            [blend(r, 0.56, 0.34), blend(g, 0.78, 0.34), blend(b, 0.96, 0.34), 0.78],
-            [blend(r, 0.42, 0.18), blend(g, 0.66, 0.18), blend(b, 0.86, 0.18), 0.20],
+            [blend(r, 0.56, 0.30), blend(g, 0.78, 0.30), blend(b, 0.96, 0.30), 0.64],
+            [blend(r, 0.42, 0.16), blend(g, 0.66, 0.16), blend(b, 0.86, 0.16), 0.16],
         )
     } else if is_watercolor {
         (
-            [r * 0.58, g * 0.72, b * 0.90, 0.82],
-            [r * 0.76, g * 0.86, b * 0.95, 0.20],
+            [r * 0.72, g * 0.80, b * 0.90, 0.56],
+            [r * 0.84, g * 0.90, b * 0.96, 0.16],
         )
     } else if is_wash {
         (
-            [r * 0.54, g * 0.65, b * 0.74, 0.74],
-            [r * 0.78, g * 0.85, b * 0.90, 0.18],
+            [r * 0.68, g * 0.76, b * 0.84, 0.54],
+            [r * 0.84, g * 0.89, b * 0.93, 0.14],
         )
     } else {
         (
-            [r * 0.66, g * 0.72, b * 0.84, 0.84],
-            [r * 0.84, g * 0.88, b * 0.95, 0.22],
+            [r * 0.72, g * 0.77, b * 0.87, 0.66],
+            [r * 0.86, g * 0.90, b * 0.96, 0.18],
         )
     };
 
@@ -295,15 +295,15 @@ fn shoreline_passes(fill: &FillStyle, tile_zoom: i32) -> (u8, Option<u8>, LinePa
     }
 
     let rim_pass = LinePass {
-        line_width_points: 0.85,
-        minimum_width_points: 0.55,
+        line_width_points: 0.68,
+        minimum_width_points: 0.50,
         zoom_fade: ZoomFade::NONE,
         sphere_color: sphere_rim,
         ..LinePass::new(STREET_RIM_KEY, rim_color, LineGeometryStyle::rounded(48.0, true, true))
     };
     let shelf_pass = LinePass {
-        line_width_points: 2.50,
-        minimum_width_points: 1.0,
+        line_width_points: 2.20,
+        minimum_width_points: 0.9,
         zoom_fade: ZoomFade::NONE,
         sphere_color: sphere_rim,
         ..LinePass::new(STREET_SHELF_KEY, shelf_color, LineGeometryStyle::rounded(84.0, true, true))
