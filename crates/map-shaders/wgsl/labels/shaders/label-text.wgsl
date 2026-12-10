@@ -278,18 +278,28 @@ fn roadLabelTextFragment(in: LabelVertexOut) -> TextFragmentOut {
     return shadeGlyph(distances.y * screenPxRange, distances.x * screenPxRange + draw.params.y, strokeWidthPx, draw, in.alpha);
 }
 
-/// A POI's icon over its disc: the icon's coverage from the sprite atlas,
-/// the disc from the quad's corner, composited and faded as one.
+/// A POI's icon over its circular bordered badge: the icon's coverage from the
+/// sprite atlas and a crisp luminous outer rim ring (`小圆框`), composited and faded as one.
 @fragment
 fn poiSpriteFragment(in: LabelVertexOut) -> @location(0) vec4f {
     let texel = textureSample(atlas, atlasSampler, in.uv);
     let draw = draws[in.drawIndex];
     let centered = in.spriteUV * 2.0 - 1.0;
-    let circleAlpha = 1.0 - smoothstep(0.82, 0.96, length(centered));
-    let backgroundAlpha = circleAlpha * in.alpha * draw.colorA.a;
+    let dist = length(centered);
+    let outerAlpha = 1.0 - smoothstep(0.84, 0.98, dist);
+    let innerAlpha = 1.0 - smoothstep(0.70, 0.82, dist);
+    let rimFactor = clamp(outerAlpha - innerAlpha, 0.0, 1.0);
+    let lum = dot(draw.colorA.rgb, vec3f(0.2126, 0.7152, 0.0722));
+    let ringColor = select(
+        mix(draw.colorA.rgb, vec3f(0.92, 0.95, 0.98), 0.52),
+        vec3f(0.985, 0.99, 0.995),
+        lum > 0.16,
+    );
+    let plateRgb = mix(draw.colorA.rgb, ringColor, rimFactor);
+    let backgroundAlpha = outerAlpha * in.alpha * draw.colorA.a;
     let foregroundAlpha = texel.a * in.alpha * draw.colorB.a;
     let alpha = foregroundAlpha + backgroundAlpha * (1.0 - foregroundAlpha);
-    let color = draw.colorB.rgb * foregroundAlpha + draw.colorA.rgb * backgroundAlpha * (1.0 - foregroundAlpha);
+    let color = draw.colorB.rgb * foregroundAlpha + plateRgb * backgroundAlpha * (1.0 - foregroundAlpha);
     // The pipeline blends by the source alpha, so the opacity scales the
     // alpha alone: the composite fades as one.
     return vec4f(color, alpha * draw.params.z);

@@ -120,13 +120,14 @@ impl ProtomapsBasemapDefaultMapStyle {
                     self.openmaptiles_landcover_style(class, subclass, z)
                 }
             }
-            "landuse" => self.landuse_style(kind.or(class), z),
+            "landuse" => self.landuse_style(kind.or(subclass).or(class), z),
             "park" => {
-                if data.geometry != FeatureGeometry::Polygon || z >= 11 {
+                if data.geometry != FeatureGeometry::Polygon {
                     return FeatureStyle::Hidden;
                 }
                 match class.or(subclass) {
                     Some("national_park" | "nature_reserve") => self.landuse_style(Some("protected_area"), z),
+                    _ if !self.overview_paints_land(z) => self.landuse_style(class.or(subclass).or(Some("park")), z),
                     _ => FeatureStyle::Hidden,
                 }
             }

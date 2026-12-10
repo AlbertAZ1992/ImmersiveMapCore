@@ -216,18 +216,27 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// The landmarks among the POIs: the peaks and the airports, which take
-    /// their own keys and collision bands (`LabelBand::Peak`, `Landmark`).
+    /// The landmarks among the POIs: the peaks, the airports, and iconic
+    /// cultural attractions/monuments (`LabelBand::Peak`, `Landmark`).
     pub fn is_landmark_poi(kind: Option<&str>) -> bool {
-        matches!(kind, Some("peak" | "volcano" | "aerodrome"))
+        matches!(
+            kind,
+            Some(
+                "peak" | "volcano" | "aerodrome" | "attraction" | "monument" | "memorial" | "castle" | "palace"
+                | "tower" | "landmark" | "museum"
+            )
+        )
     }
 
     /// The band a POI collides in: the peaks ahead of the settlements, the
-    /// airports behind the water names, the rest behind the route signs.
+    /// landmarks/airports behind the water names, the rest behind the route signs.
     pub fn poi_band(kind: Option<&str>) -> LabelBand {
         match kind {
             Some("peak" | "volcano") => LabelBand::Peak,
-            Some("aerodrome") => LabelBand::Landmark,
+            Some(
+                "aerodrome" | "attraction" | "monument" | "memorial" | "castle" | "palace" | "tower" | "landmark"
+                | "museum" | "gallery",
+            ) => LabelBand::Landmark,
             _ => LabelBand::Poi,
         }
     }
@@ -381,9 +390,13 @@ impl ProtomapsBasemapDefaultMapStyle {
             | "variety_store" | "baby_goods" | "shop" => PoiSpriteIcon::Shopping,
             "fuel" | "charging_station" => PoiSpriteIcon::GasStation,
             "pharmacy" | "chemist" => PoiSpriteIcon::Pharmacy,
-            "viewpoint" | "attraction" | "peak" | "volcano" => PoiSpriteIcon::Viewpoint,
-            "station" | "railway" | "subway" | "halt" | "tram_stop" | "subway_entrance" | "platform" => PoiSpriteIcon::Train,
-            "bus_stop" | "bus_station" | "bus" | "stop" | "taxi" | "ferry_terminal" | "mobility_hub" => PoiSpriteIcon::Transit,
+            "viewpoint" | "attraction" | "peak" | "volcano" | "monument" | "memorial" | "castle" | "palace"
+            | "fort" | "ruins" | "historic" | "tower" | "landmark" | "observatory" | "fountain"
+            | "theme_park" | "zoo" | "aquarium" => PoiSpriteIcon::Viewpoint,
+            "station" | "railway" | "rail" | "subway" | "light_rail" | "monorail" | "funicular"
+            | "train_station" | "halt" | "tram_stop" | "subway_entrance" | "platform" => PoiSpriteIcon::Train,
+            "bus_stop" | "bus_station" | "bus" | "stop" | "taxi" | "ferry_terminal" | "ferry"
+            | "marina" | "harbour" | "mobility_hub" => PoiSpriteIcon::Transit,
             "parking" | "parking_entrance" | "parking_space" | "bicycle_parking" | "motorcycle_parking"
             | "kick-scooter_parking" | "car_sharing" | "bicycle_rental" => PoiSpriteIcon::Parking,
             "bank" | "atm" | "bureau_de_change" | "money_transfer" => PoiSpriteIcon::Bank,
@@ -417,18 +430,21 @@ impl ProtomapsBasemapDefaultMapStyle {
             Some("school" | "college" | "university" | "kindergarten" | "library") => plates.education,
             Some(
                 "museum" | "gallery" | "attraction" | "artwork" | "theatre" | "cinema" | "arts_centre"
-                | "music_venue" | "events_venue" | "conference_centre",
+                | "music_venue" | "events_venue" | "conference_centre" | "monument" | "memorial"
+                | "castle" | "palace" | "fort" | "ruins" | "historic" | "tower" | "landmark"
+                | "observatory" | "fountain" | "theme_park" | "zoo" | "aquarium",
             ) => plates.culture,
             Some(
                 "park" | "garden" | "national_park" | "nature_reserve" | "dog_park" | "stadium" | "pitch"
-                | "sports_centre" | "swimming_pool" | "golf_course" | "playground" | "picnic_site",
+                | "sports_centre" | "swimming_pool" | "golf_course" | "playground" | "picnic_site" | "viewpoint",
             ) => plates.leisure,
             Some(
                 "station" | "aerodrome" | "airfield" | "heliport" | "fuel" | "charging_station" | "car_rental"
-                | "ferry_terminal" | "harbour" | "halt" | "tram_stop" | "subway_entrance" | "platform" | "bus_stop"
-                | "bus_station" | "stop" | "taxi" | "mobility_hub" | "parking" | "parking_entrance"
-                | "parking_space" | "bicycle_parking" | "motorcycle_parking" | "kick-scooter_parking"
-                | "car_sharing" | "bicycle_rental",
+                | "ferry_terminal" | "ferry" | "marina" | "harbour" | "halt" | "tram_stop" | "subway"
+                | "subway_entrance" | "platform" | "bus_stop" | "bus_station" | "stop" | "taxi" | "mobility_hub"
+                | "rail" | "railway" | "light_rail" | "monorail" | "funicular" | "train_station"
+                | "parking" | "parking_entrance" | "parking_space" | "bicycle_parking" | "motorcycle_parking"
+                | "kick-scooter_parking" | "car_sharing" | "bicycle_rental",
             ) => plates.transport,
             Some(
                 "bank" | "post_office" | "townhall" | "police" | "fire_station" | "government" | "atm"
