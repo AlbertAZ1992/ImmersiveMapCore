@@ -271,11 +271,11 @@ fn ecmShadeWater3D(rgb: vec3f, worldPos: vec3f, eyePos: vec3f, fog: GroundFog, s
     let ndotv = clamp(dot(N, V), 0.0, 1.0);
     let fresnel = (0.04 + 0.34 * pow(1.0 - ndotv, 2.7)) * tilt;
     let hasFogSky = fog.parameters.w > 0.0;
-    let horizonCol = select(mix(rgb, vec3f(0.86, 0.91, 0.96), 0.55), fog.colorAndDensity.rgb, hasFogSky);
-    let zenithCol = select(mix(rgb, vec3f(0.68, 0.80, 0.93), 0.35), fog.skyColorAndGradient.rgb, hasFogSky);
+    let horizonCol = select(mix(rgb, vec3f(0.86, 0.92, 0.98), 0.50), fog.colorAndDensity.rgb, hasFogSky);
+    let zenithCol = select(mix(rgb, vec3f(0.70, 0.84, 0.96), 0.35), fog.skyColorAndGradient.rgb, hasFogSky);
     let skyRefl = mix(horizonCol, zenithCol, smoothstep(0.04, 0.55, V.z));
-    let deepWater = rgb * mix(1.0, 0.92, tilt);
-    var outRgb = mix(deepWater, skyRefl, fresnel * select(0.55, 0.95, lum > 0.22));
+    let deepWater = rgb * mix(1.0, select(0.90, 0.98, lum > 0.42), tilt);
+    var outRgb = mix(deepWater, skyRefl, fresnel * select(0.45, 0.48, lum > 0.42));
     let L = normalize(sunDir);
     let H = normalize(L + V);
     let spec = pow(clamp(dot(N, H), 0.0, 1.0), 38.0) * 0.16 * tilt * mix(0.35, 1.0, rippleFade);

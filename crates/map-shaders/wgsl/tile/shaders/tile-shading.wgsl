@@ -270,17 +270,18 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f) -> vec4f {
     let broad = ecmPigmentNoise(tileUV, 4);
     let pool = ecmPigmentNoise(tileUV, 16);
     let fiber = ecmPigmentNoise(tileUV, 64);
-    let deposit = max(0.0, broad - 0.3) * 0.52 + max(0.0, pool - 0.45) * 0.2;
-    let lift = max(0.0, 0.65 - broad) * 0.72;
-    var pigment = vec3f(0.043, 0.522, 0.761);
-    var paper = vec3f(0.988, 0.937, 0.910);
+    let deposit = max(0.0, broad - 0.32) * 0.44 + max(0.0, pool - 0.45) * 0.16;
+    let lift = max(0.0, 0.62 - broad) * 0.42;
+    var pigment = vec3f(0.24, 0.74, 0.88);
+    var paper = vec3f(0.86, 0.96, 0.99);
     if (mode == 2) {
-        pigment = vec3f(0.38, 0.62, 0.30);
+        pigment = vec3f(0.46, 0.78, 0.42);
+        paper = vec3f(0.92, 0.97, 0.88);
     } else if (mode == 3) {
-        pigment = vec3f(0.349, 0.663, 0.769);
-        paper = vec3f(0.988, 0.969, 0.925);
+        pigment = vec3f(0.36, 0.74, 0.84);
+        paper = vec3f(0.92, 0.97, 0.98);
     }
     let painted = mix(color.rgb, pigment, clamp(deposit, 0.0, 1.0));
-    let lifted = mix(painted, paper, clamp(lift, 0.0, 1.0)) + vec3f((fiber - 0.5) * 0.015);
+    let lifted = mix(painted, paper, clamp(lift, 0.0, 1.0)) + vec3f((fiber - 0.5) * 0.012);
     return vec4f(clamp(lifted, vec3f(0.0), vec3f(1.0)), 1.0);
 }

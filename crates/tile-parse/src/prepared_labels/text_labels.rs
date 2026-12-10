@@ -110,10 +110,13 @@ pub fn build(layout: &TextLayout, labels: &[&ParsedTextLabel]) -> TextLabelSet {
         }
         let style = label.text_style;
         let content_scale = if label.poi_icon.is_none() { 1.0 } else { POI_COMBINED_LABEL_SCALE };
+        let is_landmark_badge = (40_000..45_000).contains(&label.collision_priority)
+            && !matches!(label.poi_icon, None | Some(PoiSpriteIcon::Airport));
+        let disc_boost = if is_landmark_badge { 1.42 } else { 1.0 };
         // Baked in layout points: the shaders scale by the frame's pixels per point.
-        let text_scale = style.size_points * content_scale;
+        let text_scale = style.size_points * if is_landmark_badge { content_scale * 1.08 } else { content_scale };
         let metrics = wrapped_label_metrics(layout, &label.text, label_index, text_scale, style.weight, style.letter_spacing_em);
-        let (text_vertices, size, icon_vertices) = combined_geometry(&atlas, metrics, label.poi_icon, &style, label_index, content_scale);
+        let (text_vertices, size, icon_vertices) = combined_geometry(&atlas, metrics, label.poi_icon, &style, label_index, content_scale, disc_boost);
         built.push(BuiltBaseLabel { placement_input: placement(size), style, text_vertices, icon_vertices, route_shield_glyphs: Vec::new(), route_shield_plates: Vec::new() });
     }
     make_text_labels(built)
@@ -247,12 +250,13 @@ fn combined_geometry(
     style: &LabelTextStyle,
     label_index: i32,
     content_scale: f32,
+    disc_boost: f32,
 ) -> (Vec<LabelVertex>, [f32; 2], Vec<LabelVertex>) {
     let Some((icon, region)) = icon.and_then(|icon| atlas.region(icon).map(|r| (icon, r))) else {
         return (metrics.vertices, [metrics.width, metrics.height], Vec::new());
     };
     // An icon's side in layout points follows the text over a narrow band of sizes.
-    let icon_size = style.size_points.clamp(9.0, 12.0) * 2.6 * content_scale * disc_scale(icon);
+    let icon_size = style.size_points.clamp(9.0, 12.0) * 2.6 * content_scale * disc_scale(icon) * disc_boost;
     let icon_gap = (style.size_points * 0.2).max(3.0) * content_scale;
     let width = icon_size + icon_gap + metrics.width;
     let height = icon_size.max(metrics.height);
