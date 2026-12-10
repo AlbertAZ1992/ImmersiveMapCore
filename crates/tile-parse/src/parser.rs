@@ -208,6 +208,9 @@ impl TileMvtParser {
             FeatureStyle::Fill(fill) => {
                 result.register_style(BakedStyle::from_fill(fill), fill.key, LinePlacement::Ground);
                 r.trees.collect_fill(&polygons, fill, tile, result);
+                if fill.key == map_style::style::default::ProtomapsBasemapDefaultMapStyle::WATER_KEY {
+                    crate::water_shore::append_water_shorelines(f.layer_name, fill, &polygons, tile, &self.options, result);
+                }
                 // A fill the flattening takes stays an outline. A fill drawn
                 // among the ground lines is tessellated like a ribbon.
                 let as_outline = self.options.flattens_ground(tile.z) && !fill.draws_among_ground_lines;

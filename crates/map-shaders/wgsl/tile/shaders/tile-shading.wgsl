@@ -240,11 +240,22 @@ fn ecmPigmentNoise(uv: vec2f, period: i32) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+/// Identifies water fills tagged by EveryCityMap sentinel alphas
+/// (`0.996` watercolor water, `0.994` standard 3D water, `0.988` sumi-e wash water).
+fn ecmIsWaterAlpha(alpha: f32) -> bool {
+    return abs(alpha - 0.996) < 0.0015
+        || abs(alpha - 0.994) < 0.0015
+        || abs(alpha - 0.988) < 0.0015;
+}
+
 /// EveryCityMap procedural 3-octave watercolor & ink-wash pigment fill, driven
 /// by sentinel alphas (`0.996` watercolor water, `0.992` watercolor greenspace,
-/// `0.988` sumi-e ink-wash water) so all standard themes (`alpha = 1.0`) pass
-/// through unchanged at zero cost.
+/// `0.988` sumi-e ink-wash water, `0.994` standard water), normalizing alphas
+/// back to 1.0 while standard opaque fills (`1.0`) pass through unchanged.
 fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f) -> vec4f {
+    if (abs(color.a - 0.994) < 0.0015) {
+        return vec4f(color.rgb, 1.0);
+    }
     var mode = 0;
     if (abs(color.a - 0.996) < 0.0015) {
         mode = 1;

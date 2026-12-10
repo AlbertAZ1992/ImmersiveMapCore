@@ -30,3 +30,4 @@ pub mod roads;
 pub mod tile;
 pub mod trees;
 pub mod unification;
+pub mod water_shore;

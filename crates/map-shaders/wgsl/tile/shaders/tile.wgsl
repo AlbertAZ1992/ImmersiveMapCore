@@ -239,16 +239,74 @@ fn tileShadowMultiplier(in: VertexOut) -> vec3f {
     return tileGroundShadowMultiplier(in.position);
 }
 
+fn ecmWaterRippleWave(p: vec2f) -> f32 {
+    let p1 = p * 0.14;
+    let p2 = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) * 0.31;
+    return sin(p1.x + cos(p1.y * 0.9) * 0.8) * 0.55 + cos(p2.y + sin(p2.x * 1.1) * 0.7) * 0.45;
+}
+
+fn ecmShadeWater3D(rgb: vec3f, worldPos: vec3f, eyePos: vec3f, fog: GroundFog, sunDir: vec3f) -> vec3f {
+    let toEye = eyePos - worldPos;
+    let distUnits = length(toEye);
+    let V = toEye / max(distUnits, 1e-6);
+    // Keep top-down 2D maps strictly true to their flat palette.
+    let tilt = smoothstep(0.97, 0.72, V.z);
+    if (tilt <= 0.001) {
+        return rgb;
+    }
+    let metersPerUnit = max(fog.eyeAndMetersPerUnit.w, 1.0);
+    let posMeters = worldPos.xy * metersPerUnit;
+    let distMeters = distUnits * metersPerUnit;
+    let rippleFade = 1.0 - smoothstep(900.0, 4800.0, distMeters);
+    var N = vec3f(0.0, 0.0, 1.0);
+    if (rippleFade > 0.005) {
+        let eps = 0.65;
+        let h0 = ecmWaterRippleWave(posMeters);
+        let hx = ecmWaterRippleWave(posMeters + vec2f(eps, 0.0)) - h0;
+        let hy = ecmWaterRippleWave(posMeters + vec2f(0.0, eps)) - h0;
+        let slopeScale = 0.055 * rippleFade;
+        N = normalize(vec3f(-hx * slopeScale, -hy * slopeScale, 1.0));
+    }
+    let lum = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+    let ndotv = clamp(dot(N, V), 0.0, 1.0);
+    let fresnel = (0.04 + 0.34 * pow(1.0 - ndotv, 2.7)) * tilt;
+    let hasFogSky = fog.parameters.w > 0.0;
+    let horizonCol = select(mix(rgb, vec3f(0.86, 0.91, 0.96), 0.55), fog.colorAndDensity.rgb, hasFogSky);
+    let zenithCol = select(mix(rgb, vec3f(0.68, 0.80, 0.93), 0.35), fog.skyColorAndGradient.rgb, hasFogSky);
+    let skyRefl = mix(horizonCol, zenithCol, smoothstep(0.04, 0.55, V.z));
+    let deepWater = rgb * mix(1.0, 0.92, tilt);
+    var outRgb = mix(deepWater, skyRefl, fresnel * select(0.55, 0.95, lum > 0.22));
+    let L = normalize(sunDir);
+    let H = normalize(L + V);
+    let spec = pow(clamp(dot(N, H), 0.0, 1.0), 38.0) * 0.16 * tilt * mix(0.35, 1.0, rippleFade);
+    let sunTint = mix(vec3f(0.75, 0.84, 0.96), vec3f(1.0, 0.97, 0.91), smoothstep(0.15, 0.45, lum));
+    outRgb += sunTint * spec * smoothstep(0.06, 0.40, lum);
+    return clamp(outRgb, vec3f(0.0), vec3f(1.0));
+}
+
 @fragment
 fn tileFragment(in: VertexOut) -> @location(0) vec4f {
     var color = tileFragmentColor(in);
+    let isWater = !kTileLineFields && ecmIsWaterAlpha(color.a);
     if (!kTileLineFields) {
         color = ecmApplyWatercolorFill(color, in.tileUV);
     }
     var rgb = color.rgb;
     if (kTileGroundRelief && !kTileLineFields) {
-        rgb = groundReliefHillshade(rgb, in.reliefUV, in.worldPos);
+        if (isWater) {
+            let gentleSlope = groundReliefHillshade(rgb, in.reliefUV, in.worldPos);
+            rgb = mix(rgb, gentleSlope, 0.06);
+        } else {
+            rgb = groundReliefHillshade(rgb, in.reliefUV, in.worldPos);
+        }
         rgb = groundReliefOcclude(rgb, in.reliefUV);
+    }
+    if (isWater) {
+        var sunDir = vec3f(-0.45, 0.55, 0.70);
+        if (kTileGroundRelief && dot(relief.hillshadeLight.xyz, relief.hillshadeLight.xyz) > 0.01) {
+            sunDir = relief.hillshadeLight.xyz;
+        }
+        rgb = ecmShadeWater3D(rgb, in.worldPos, camera.eye, groundFog, sunDir);
     }
     let shaded = rgb * tileShadowMultiplier(in);
     return vec4f(applyGroundFog(shaded, in.worldPos, groundFog), color.a);

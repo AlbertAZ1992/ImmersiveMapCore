@@ -1,0 +1,363 @@
+// Copyright (c) 2025-2026 Artem Bobkin.
+// SPDX-License-Identifier: MIT
+
+//! Shoreline rim and coastal shelf ribbons derived from `water` / `lake`
+//! polygon rings, skipping clipped tile boundaries so oceans, bays, harbors,
+//! and lakes read with crisp coastal edges instead of flat cutouts.
+
+use map_style::style::{FillStyle, LineGeometryStyle, LinePass, LinePlacement, ZoomFade};
+use mvt::geometry::{Point, Polygon};
+
+use crate::coordinate_space::TILE_EXTENT;
+use crate::geom::V2;
+use crate::ground_subdivider;
+use crate::options::TileParseOptions;
+use crate::parse_line::{LineClipper, LineOptions, ParseLine};
+use crate::tile::Tile;
+use crate::unification::{BakedStyle, ReadingStageResult};
+
+/// Ground line keys reserved for shorelines.
+///
+/// At street zooms (`tile.z >= 8`, `!overview_paints_land`), keys `22..=29` are
+/// unused by any ground fill, so `(28, 29)` sit right after all Sweep-0 fills
+/// and cleanly underneath waterways (`31/32`), ferries (`33`), and borders.
+/// At overview zooms (`tile.z <= 7`), `28..=29` hold wetland/glacier fills, so
+/// we use `36` above `30..=33`.
+const STREET_SHELF_KEY: u8 = 28;
+const STREET_RIM_KEY: u8 = 29;
+const OVERVIEW_RIM_KEY: u8 = 36;
+
+const MINIMUM_TILE_ZOOM: i32 = 5;
+const STREET_TILE_ZOOM: i32 = 8;
+const BORDER_EPSILON: f32 = 2.0;
+const DUPLICATE_EPSILON_SQ: f32 = 0.04;
+const MIN_RING_SPAN: f32 = 8.0;
+
+pub fn append_water_shorelines(
+    layer_name: &str,
+    fill: &FillStyle,
+    polygons: &[Polygon],
+    tile: Tile,
+    options: &TileParseOptions,
+    result: &mut ReadingStageResult,
+) {
+    if tile.z < MINIMUM_TILE_ZOOM || (layer_name != "water" && layer_name != "lake") {
+        return;
+    }
+
+    let clipper = LineClipper::new();
+    let parse_line = ParseLine::new();
+    let mut interior_runs: Vec<(Vec<V2>, bool)> = Vec::new();
+    for polygon in polygons {
+        for ring in std::iter::once(&polygon.exterior).chain(polygon.interiors.iter()) {
+            collect_interior_runs(ring, &mut interior_runs);
+        }
+    }
+    if interior_runs.is_empty() {
+        return;
+    }
+
+    let subdivision_step = options.relief_subdivision_step(tile.z);
+    let _sphere_subdivide = ground_subdivider::step_for_tile_zoom(tile.z).is_some();
+    let (rim_key, shelf_key_opt, rim_pass, shelf_pass_opt) = shoreline_passes(fill, tile.z);
+
+    result.register_style(BakedStyle::from_pass(&rim_pass), rim_key, LinePlacement::Ground);
+    if let (Some(shelf_key), Some(shelf_pass)) = (shelf_key_opt, &shelf_pass_opt) {
+        result.register_style(BakedStyle::from_pass(shelf_pass), shelf_key, LinePlacement::Ground);
+    }
+
+    for (run, closed_loop) in &interior_runs {
+        if *closed_loop {
+            append_ribbon(
+                run,
+                false,
+                false,
+                true,
+                &rim_pass,
+                rim_key,
+                subdivision_step,
+                &parse_line,
+                result,
+            );
+            if let (Some(shelf_key), Some(shelf_pass)) = (shelf_key_opt, &shelf_pass_opt) {
+                append_ribbon(
+                    run,
+                    false,
+                    false,
+                    true,
+                    shelf_pass,
+                    shelf_key,
+                    subdivision_step,
+                    &parse_line,
+                    result,
+                );
+            }
+            continue;
+        }
+
+        for frag in clipper.clip(run, TILE_EXTENT, 0.0) {
+            let Some(&first) = frag.points.first() else { continue };
+            let Some(&last) = frag.points.last() else { continue };
+            let start_internal = !frag.start_clipped && !LineClipper::is_on_tile_boundary(first, TILE_EXTENT);
+            let end_internal = !frag.end_clipped && !LineClipper::is_on_tile_boundary(last, TILE_EXTENT);
+
+            append_ribbon(
+                &frag.points,
+                start_internal,
+                end_internal,
+                true,
+                &rim_pass,
+                rim_key,
+                subdivision_step,
+                &parse_line,
+                result,
+            );
+            if let (Some(shelf_key), Some(shelf_pass)) = (shelf_key_opt, &shelf_pass_opt) {
+                append_ribbon(
+                    &frag.points,
+                    start_internal,
+                    end_internal,
+                    true,
+                    shelf_pass,
+                    shelf_key,
+                    subdivision_step,
+                    &parse_line,
+                    result,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_ribbon(
+    points: &[V2],
+    start_cap_round: bool,
+    end_cap_round: bool,
+    clip_geometry_to_tile_bounds: bool,
+    pass: &LinePass,
+    style_key: u8,
+    subdivision_step: Option<f32>,
+    parse_line: &ParseLine,
+    result: &mut ReadingStageResult,
+) {
+    let line_options = LineOptions {
+        start_cap_round,
+        end_cap_round,
+        line_join_round: true,
+        feather_start: false,
+        feather_end: false,
+        emits_arc_length: false,
+        extend_clipped_start: false,
+        extend_clipped_end: false,
+        clip_padding: 0.0,
+        clip_geometry_to_tile_bounds,
+        deferred_extrusion: false,
+        subdivision_step,
+        ..LineOptions::new(pass.line_geometry.line_width, TILE_EXTENT)
+    };
+    if let Some(polygon) = parse_line.parse(points, &line_options) {
+        result.append_ground(polygon, style_key, LinePlacement::Ground);
+    }
+}
+
+fn collect_interior_runs(ring: &[Point], out: &mut Vec<(Vec<V2>, bool)>) {
+    if ring.len() < 3 {
+        return;
+    }
+
+    let mut pts: Vec<V2> = Vec::with_capacity(ring.len());
+    let mut min_x = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+
+    for pt in ring {
+        let v = V2::new(pt.x as f32, pt.y as f32);
+        if let Some(&prev) = pts.last()
+            && (v - prev).length_squared() <= DUPLICATE_EPSILON_SQ
+        {
+            continue;
+        }
+        min_x = min_x.min(v.x);
+        max_x = max_x.max(v.x);
+        min_y = min_y.min(v.y);
+        max_y = max_y.max(v.y);
+        pts.push(v);
+    }
+    if pts.len() >= 2 && (pts[0] - pts[pts.len() - 1]).length_squared() <= DUPLICATE_EPSILON_SQ {
+        pts.pop();
+    }
+    if pts.len() < 3 || (max_x - min_x).max(max_y - min_y) < MIN_RING_SPAN {
+        return;
+    }
+
+    let n = pts.len();
+    let mut first_border_edge: Option<usize> = None;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if is_tile_border_edge(pts[i], pts[j]) {
+            first_border_edge = Some(i);
+            break;
+        }
+    }
+
+    // Whole ring sits inside the tile (an island or inland lake): stitch at
+    // midpoint of edge (p0, p1) so every ring vertex receives a seamless round
+    // join with zero double-blended overlap.
+    let Some(border_idx) = first_border_edge else {
+        let mid = (pts[0] + pts[1]) * 0.5;
+        let mut closed = Vec::with_capacity(n + 2);
+        closed.push(mid);
+        closed.extend_from_slice(&pts[1..]);
+        closed.push(pts[0]);
+        closed.push(mid);
+        out.push((closed, true));
+        return;
+    };
+
+    let mut current: Vec<V2> = Vec::new();
+    for step in 1..=n {
+        let i = (border_idx + step) % n;
+        let j = (i + 1) % n;
+        if is_tile_border_edge(pts[i], pts[j]) {
+            if current.len() >= 2 {
+                out.push((std::mem::take(&mut current), false));
+            } else {
+                current.clear();
+            }
+            continue;
+        }
+        if current.is_empty() {
+            current.push(pts[i]);
+        }
+        current.push(pts[j]);
+    }
+    if current.len() >= 2 {
+        out.push((current, false));
+    }
+}
+
+#[inline(always)]
+fn is_tile_border_edge(a: V2, b: V2) -> bool {
+    (a.x <= BORDER_EPSILON && b.x <= BORDER_EPSILON)
+        || (a.x >= TILE_EXTENT - BORDER_EPSILON && b.x >= TILE_EXTENT - BORDER_EPSILON)
+        || (a.y <= BORDER_EPSILON && b.y <= BORDER_EPSILON)
+        || (a.y >= TILE_EXTENT - BORDER_EPSILON && b.y >= TILE_EXTENT - BORDER_EPSILON)
+}
+
+fn shoreline_passes(fill: &FillStyle, tile_zoom: i32) -> (u8, Option<u8>, LinePass, Option<LinePass>) {
+    let [r, g, b, a] = fill.color;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let is_watercolor = (a - 0.996).abs() < 0.0015;
+    let is_wash = (a - 0.988).abs() < 0.0015;
+
+    let (rim_color, shelf_color) = if lum < 0.35 {
+        (
+            [blend(r, 0.56, 0.34), blend(g, 0.78, 0.34), blend(b, 0.96, 0.34), 0.78],
+            [blend(r, 0.42, 0.18), blend(g, 0.66, 0.18), blend(b, 0.86, 0.18), 0.20],
+        )
+    } else if is_watercolor {
+        (
+            [r * 0.58, g * 0.72, b * 0.90, 0.82],
+            [r * 0.76, g * 0.86, b * 0.95, 0.20],
+        )
+    } else if is_wash {
+        (
+            [r * 0.54, g * 0.65, b * 0.74, 0.74],
+            [r * 0.78, g * 0.85, b * 0.90, 0.18],
+        )
+    } else {
+        (
+            [r * 0.66, g * 0.72, b * 0.84, 0.84],
+            [r * 0.84, g * 0.88, b * 0.95, 0.22],
+        )
+    };
+
+    let sphere_rim = fill.sphere_color.map(|sc| {
+        let slum = 0.2126 * sc[0] + 0.7152 * sc[1] + 0.0722 * sc[2];
+        if slum < 0.35 {
+            [blend(sc[0], 0.56, 0.34), blend(sc[1], 0.78, 0.34), blend(sc[2], 0.96, 0.34)]
+        } else {
+            [sc[0] * 0.66, sc[1] * 0.72, sc[2] * 0.84]
+        }
+    });
+
+    if tile_zoom < STREET_TILE_ZOOM {
+        let rim_pass = LinePass {
+            line_width_points: 0.60,
+            minimum_width_points: 0.45,
+            zoom_fade: ZoomFade::fade_in(4.5, 5.5),
+            sphere_color: sphere_rim,
+            ..LinePass::new(OVERVIEW_RIM_KEY, rim_color, LineGeometryStyle::rounded(48.0, true, true))
+        };
+        return (OVERVIEW_RIM_KEY, None, rim_pass, None);
+    }
+
+    let rim_pass = LinePass {
+        line_width_points: 0.85,
+        minimum_width_points: 0.55,
+        zoom_fade: ZoomFade::NONE,
+        sphere_color: sphere_rim,
+        ..LinePass::new(STREET_RIM_KEY, rim_color, LineGeometryStyle::rounded(48.0, true, true))
+    };
+    let shelf_pass = LinePass {
+        line_width_points: 2.50,
+        minimum_width_points: 1.0,
+        zoom_fade: ZoomFade::NONE,
+        sphere_color: sphere_rim,
+        ..LinePass::new(STREET_SHELF_KEY, shelf_color, LineGeometryStyle::rounded(84.0, true, true))
+    };
+    (STREET_RIM_KEY, Some(STREET_SHELF_KEY), rim_pass, Some(shelf_pass))
+}
+
+#[inline(always)]
+fn blend(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_tile_boundary_edges_and_keeps_interior_coastline() {
+        let ocean_tile = vec![
+            Point { x: 0, y: 0 },
+            Point { x: 4096, y: 0 },
+            Point { x: 4096, y: 4096 },
+            Point { x: 0, y: 4096 },
+        ];
+        let mut runs = Vec::new();
+        collect_interior_runs(&ocean_tile, &mut runs);
+        assert!(runs.is_empty(), "pure tile-quad ocean must emit zero border seams");
+
+        let coast = vec![
+            Point { x: 0, y: 1200 },
+            Point { x: 1800, y: 1600 },
+            Point { x: 4096, y: 2400 },
+            Point { x: 4096, y: 4096 },
+            Point { x: 0, y: 4096 },
+        ];
+        collect_interior_runs(&coast, &mut runs);
+        assert_eq!(runs.len(), 1);
+        assert!(!runs[0].1, "coastal run clipped at tile border should be open");
+        assert_eq!(runs[0].0.len(), 3);
+    }
+
+    #[test]
+    fn closes_island_or_lake_strictly_inside_tile() {
+        let pond = vec![
+            Point { x: 1000, y: 1000 },
+            Point { x: 1400, y: 1000 },
+            Point { x: 1400, y: 1400 },
+            Point { x: 1000, y: 1400 },
+            Point { x: 1000, y: 1000 },
+        ];
+        let mut runs = Vec::new();
+        collect_interior_runs(&pond, &mut runs);
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].1, "interior lake must be closed loop");
+        assert_eq!(runs[0].0.first(), runs[0].0.last());
+    }
+}
