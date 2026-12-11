@@ -29,9 +29,11 @@ const BASE_LABEL_WRAP_WIDTH_EMS: f32 = 10.0;
 /// About what a lowercase letter advances, in ems: a tracked name's box
 /// widens by its tracking over it.
 const AVERAGE_ADVANCE_EMS: f32 = 0.55;
-/// How large a POI label draws next to the plain text labels: one factor
-/// scales its type, its icon disc and the gap between them together.
+/// How large a Landmark POI label draws (`POI_COMBINED_LABEL_SCALE`) vs a
+/// compact regular street POI (`POI_REGULAR_LABEL_SCALE`).
 const POI_COMBINED_LABEL_SCALE: f32 = 1.05;
+const POI_REGULAR_LABEL_SCALE: f32 = 0.96;
+const POI_DISC_SIDE_RATIO: f32 = 1.80;
 
 /// One label laid out, before the set groups the runs (the Swift `BuiltBaseLabel`).
 #[derive(Debug, Clone, PartialEq)]
@@ -109,12 +111,18 @@ pub fn build(layout: &TextLayout, labels: &[&ParsedTextLabel]) -> TextLabelSet {
             continue;
         }
         let style = label.text_style;
-        let content_scale = if label.poi_icon.is_none() { 1.0 } else { POI_COMBINED_LABEL_SCALE };
         let is_landmark_badge = (40_000..45_000).contains(&label.collision_priority)
             && !matches!(label.poi_icon, None | Some(PoiSpriteIcon::Airport));
-        let disc_boost = if is_landmark_badge { 1.42 } else { 1.0 };
+        let content_scale = if label.poi_icon.is_none() {
+            1.0
+        } else if is_landmark_badge {
+            POI_COMBINED_LABEL_SCALE
+        } else {
+            POI_REGULAR_LABEL_SCALE
+        };
+        let disc_boost = if is_landmark_badge { 1.50 } else { 1.0 };
         // Baked in layout points: the shaders scale by the frame's pixels per point.
-        let text_scale = style.size_points * if is_landmark_badge { content_scale * 1.08 } else { content_scale };
+        let text_scale = style.size_points * if is_landmark_badge { content_scale * 1.06 } else { content_scale };
         let metrics = wrapped_label_metrics(layout, &label.text, label_index, text_scale, style.weight, style.letter_spacing_em);
         let (text_vertices, size, icon_vertices) = combined_geometry(&atlas, metrics, label.poi_icon, &style, label_index, content_scale, disc_boost);
         built.push(BuiltBaseLabel { placement_input: placement(size), style, text_vertices, icon_vertices, route_shield_glyphs: Vec::new(), route_shield_plates: Vec::new() });
@@ -255,8 +263,9 @@ fn combined_geometry(
     let Some((icon, region)) = icon.and_then(|icon| atlas.region(icon).map(|r| (icon, r))) else {
         return (metrics.vertices, [metrics.width, metrics.height], Vec::new());
     };
-    // An icon's side in layout points follows the text over a narrow band of sizes.
-    let icon_size = style.size_points.clamp(9.0, 12.0) * 2.6 * content_scale * disc_scale(icon) * disc_boost;
+    // An icon's side in layout points follows the text over a narrow band of sizes:
+    // ~19-20pt compact pills for everyday POIs, ~30pt circular medallions for Landmarks.
+    let icon_size = style.size_points.clamp(9.0, 12.0) * POI_DISC_SIDE_RATIO * content_scale * disc_scale(icon) * disc_boost;
     let icon_gap = (style.size_points * 0.2).max(3.0) * content_scale;
     let width = icon_size + icon_gap + metrics.width;
     let height = icon_size.max(metrics.height);
@@ -507,12 +516,12 @@ mod tests {
         let set = build(&layout, &[&museum]);
         let icon = &set.poi_icon_runs[0].vertices;
         assert_eq!(icon.len(), 6);
-        // 11 points within 9...12, times 2.6, times the POI scale: the disc's side.
-        let side = 11.0 * 2.6 * POI_COMBINED_LABEL_SCALE;
+        // 11 points within 9...12, times POI_DISC_SIDE_RATIO, times regular POI scale: the disc's side.
+        let side = 11.0 * POI_DISC_SIDE_RATIO * POI_REGULAR_LABEL_SCALE;
         assert!((icon[4].position[0] - side).abs() < 1e-4);
         assert_eq!(icon[0].sprite_uv, [0.0, 0.0]);
         assert_eq!(icon[4].sprite_uv, [1.0, 1.0]);
-        let gap = 3.0f32.max(11.0 * 0.2) * POI_COMBINED_LABEL_SCALE;
+        let gap = 3.0f32.max(11.0 * 0.2) * POI_REGULAR_LABEL_SCALE;
         let text_left = set.glyph_runs[0].vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
         assert!((text_left - (side + gap)).abs() < 1e-3, "the name starts after the disc and the gap");
         let size = set.placement_inputs[0].label_size_points;

@@ -286,20 +286,33 @@ fn poiSpriteFragment(in: LabelVertexOut) -> @location(0) vec4f {
     let draw = draws[in.drawIndex];
     let centered = in.spriteUV * 2.0 - 1.0;
     let dist = length(centered);
-    let outerAlpha = 1.0 - smoothstep(0.84, 0.98, dist);
-    let innerAlpha = 1.0 - smoothstep(0.70, 0.82, dist);
+    let outerAlpha = 1.0 - smoothstep(0.86, 0.98, dist);
+    let innerAlpha = 1.0 - smoothstep(0.75, 0.86, dist);
     let rimFactor = clamp(outerAlpha - innerAlpha, 0.0, 1.0);
-    let lum = dot(draw.colorA.rgb, vec3f(0.2126, 0.7152, 0.0722));
-    let ringColor = select(
-        mix(draw.colorA.rgb, vec3f(0.92, 0.95, 0.98), 0.52),
-        vec3f(0.985, 0.99, 0.995),
-        lum > 0.16,
+    let strokeLum = dot(draw.colorC.rgb, vec3f(0.2126, 0.7152, 0.0722));
+    let isDarkCanvas = strokeLum < 0.35;
+    // Day: bright porcelain ring around vivid jewel badge.
+    // Night / Dusk: atmospheric dark-tinted disc with a soft glowing category rim (no daytime white sticker edge).
+    let plateFill = select(
+        draw.colorA.rgb,
+        mix(draw.colorC.rgb, draw.colorA.rgb, 0.44),
+        isDarkCanvas,
     );
-    let plateRgb = mix(draw.colorA.rgb, ringColor, rimFactor);
-    let backgroundAlpha = outerAlpha * in.alpha * draw.colorA.a;
+    let ringColor = select(
+        vec3f(0.985, 0.99, 0.995),
+        mix(draw.colorA.rgb, vec3f(0.95, 0.97, 1.0), 0.36),
+        isDarkCanvas,
+    );
+    let iconColor = select(
+        draw.colorB.rgb,
+        mix(draw.colorA.rgb, vec3f(1.0), 0.78),
+        isDarkCanvas,
+    );
+    let plateRgb = mix(plateFill, ringColor, rimFactor * select(0.95, 0.65, isDarkCanvas));
+    let backgroundAlpha = outerAlpha * in.alpha * draw.colorA.a * select(1.0, 0.92, isDarkCanvas);
     let foregroundAlpha = texel.a * in.alpha * draw.colorB.a;
     let alpha = foregroundAlpha + backgroundAlpha * (1.0 - foregroundAlpha);
-    let color = draw.colorB.rgb * foregroundAlpha + plateRgb * backgroundAlpha * (1.0 - foregroundAlpha);
+    let color = iconColor * foregroundAlpha + plateRgb * backgroundAlpha * (1.0 - foregroundAlpha);
     // The pipeline blends by the source alpha, so the opacity scales the
     // alpha alone: the composite fades as one.
     return vec4f(color, alpha * draw.params.z);

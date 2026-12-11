@@ -235,7 +235,7 @@ impl ProtomapsBasemapDefaultMapStyle {
             Some("peak" | "volcano") => LabelBand::Peak,
             Some(
                 "aerodrome" | "attraction" | "monument" | "memorial" | "castle" | "palace" | "tower" | "landmark"
-                | "museum" | "gallery",
+                | "museum",
             ) => LabelBand::Landmark,
             _ => LabelBand::Poi,
         }
@@ -430,10 +430,12 @@ impl ProtomapsBasemapDefaultMapStyle {
             Some("school" | "college" | "university" | "kindergarten" | "library") => plates.education,
             Some(
                 "museum" | "gallery" | "attraction" | "artwork" | "theatre" | "cinema" | "arts_centre"
-                | "music_venue" | "events_venue" | "conference_centre" | "monument" | "memorial"
-                | "castle" | "palace" | "fort" | "ruins" | "historic" | "tower" | "landmark"
-                | "observatory" | "fountain" | "theme_park" | "zoo" | "aquarium",
+                | "music_venue" | "events_venue" | "conference_centre" | "theme_park" | "zoo" | "aquarium",
             ) => plates.culture,
+            Some(
+                "monument" | "memorial" | "castle" | "palace" | "fort" | "ruins" | "historic" | "tower"
+                | "landmark" | "observatory" | "fountain",
+            ) => plates.civic,
             Some(
                 "park" | "garden" | "national_park" | "nature_reserve" | "dog_park" | "stadium" | "pitch"
                 | "sports_centre" | "swimming_pool" | "golf_course" | "playground" | "picnic_site" | "viewpoint",

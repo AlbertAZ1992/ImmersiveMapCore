@@ -127,12 +127,17 @@ pub fn text_style_record(style: &LabelTextStyle, handover: f64, pixels_per_point
     f
 }
 
-/// A POI disc's draw record: the plate's colour, the icon white, the opacity.
+/// A POI disc's draw record: `colorA` is the category plate, `colorB` the
+/// glyph tint (white), `colorC` the theme label stroke (light on Day, dark on
+/// Night/Dusk so `poiSpriteFragment` drops the daytime white rim), `params.z`
+/// the opacity.
 pub fn poi_style_record(style: &LabelTextStyle, opacity: f32) -> [f32; 16] {
     let mut f = [0.0; 16];
     f[..3].copy_from_slice(&style.fill_color);
     f[3] = 1.0;
     f[4..8].fill(1.0);
+    f[8..11].copy_from_slice(&style.stroke_color);
+    f[11] = 1.0;
     f[14] = opacity;
     f
 }
