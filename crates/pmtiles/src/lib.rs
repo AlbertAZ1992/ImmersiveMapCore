@@ -398,7 +398,21 @@ fn append_varint(mut value: u64, out: &mut Vec<u8>) {
 /// directories, uncompressed directories and empty metadata. For fixtures
 /// and tools, the counterpart of the Swift `PMTilesWriter`, except that the
 /// tiles arrive already compressed (`tile_compression` names how).
-pub fn write_archive(mut tiles: Vec<WriterTile>, tile_compression: Compression, tile_type: TileType) -> Result<Vec<u8>, String> {
+pub fn write_archive(
+    tiles: Vec<WriterTile>,
+    tile_compression: Compression,
+    tile_type: TileType,
+) -> Result<Vec<u8>, String> {
+    write_archive_with_metadata(tiles, tile_compression, tile_type, "{}")
+}
+
+/// Supply uncompressed JSON metadata for a small, single-directory archive.
+pub fn write_archive_with_metadata(
+    mut tiles: Vec<WriterTile>,
+    tile_compression: Compression,
+    tile_type: TileType,
+    metadata_json: &str,
+) -> Result<Vec<u8>, String> {
     if tiles.is_empty() {
         return Err("no tiles to write".into());
     }
@@ -409,6 +423,9 @@ pub fn write_archive(mut tiles: Vec<WriterTile>, tile_compression: Compression, 
     let mut order: Vec<usize> = (0..tiles.len()).collect();
     order.sort_by_key(|&i| ids[i]);
 
+    if order.windows(2).any(|pair| ids[pair[0]] == ids[pair[1]]) {
+        return Err("duplicate tile coordinates".into());
+    }
     let mut directory = Vec::new();
     append_varint(tiles.len() as u64, &mut directory);
     let mut last = 0u64;
@@ -429,7 +446,7 @@ pub fn write_archive(mut tiles: Vec<WriterTile>, tile_compression: Compression, 
     if HEADER_LENGTH + directory.len() > INITIAL_FETCH_BYTES {
         return Err(format!("the root directory is {} bytes and leaf directories are not written", directory.len()));
     }
-    let metadata = b"{}".to_vec();
+    let metadata = metadata_json.as_bytes();
     let mut data = Vec::new();
     for &i in &order {
         data.append(&mut tiles[i].data);
@@ -468,7 +485,7 @@ pub fn write_archive(mut tiles: Vec<WriterTile>, tile_compression: Compression, 
     out.extend_from_slice(&0i32.to_le_bytes());
     debug_assert_eq!(out.len(), HEADER_LENGTH);
     out.extend_from_slice(&directory);
-    out.extend_from_slice(&metadata);
+    out.extend_from_slice(metadata);
     out.extend_from_slice(&data);
     Ok(out)
 }
@@ -512,6 +529,21 @@ mod tests {
         assert!(matches!(dir.lookup(7), Lookup::Tile(e) if e.tile_id == 7));
         assert!(matches!(dir.lookup(8), Lookup::Missing));
         assert!(matches!(dir.lookup(25), Lookup::Leaf(e) if e.offset == 100));
+    }
+
+    #[test]
+    fn metadata_precedes_tile_data_and_duplicate_ids_are_rejected() {
+        let tile = || WriterTile { z: 0, x: 0, y: 0, data: vec![42] };
+        let json = r#"{"name":"西湖"}"#;
+        let bytes =
+            write_archive_with_metadata(vec![tile()], Compression::None, TileType::Mvt, json)
+                .unwrap();
+        let header = Header::decode(&bytes).unwrap();
+        let start = header.metadata_offset as usize;
+        let end = header.tile_data_offset as usize;
+        assert_eq!(&bytes[start..end], json.as_bytes());
+        assert_eq!(&bytes[end..], &[42]);
+        assert!(write_archive(vec![tile(), tile()], Compression::None, TileType::Mvt).is_err());
     }
 
     #[test]
