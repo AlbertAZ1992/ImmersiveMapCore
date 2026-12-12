@@ -191,6 +191,16 @@ fn streetFront(f: FacadeSample, base: vec3f) -> vec3f {
     return mix(base, mix(wall, pane, panes), visible);
 }
 
+// Recess the window head on masonry. On curtain walls, a fine vertical fin
+// catches the light only while it still spans enough screen pixels.
+fn windowDepth(p: vec2f, aa: vec2f, pane: f32, tower: f32, width: f32) -> f32 {
+    let clear = 1.0 - smoothstep(0.04, 0.21, max(aa.x, aa.y));
+    let fin = facadeBand(p.x, 0.5, 0.017, aa.x) * pane;
+    let jamb = facadeBand(p.x, 0.5 - width + 0.035, 0.04, aa.x) * pane;
+    let sill = facadeBand(p.y, 0.16, 0.034, aa.y) * pane;
+    return clear * mix(0.10 * sill - 0.14 * jamb, 0.18 * fin - 0.095 * jamb, tower);
+}
+
 // Place horizontal courses between a ground-floor shopfront and a parapet.
 // The coordinate frame belongs to the building, so panning never scrolls the windows.
 fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
@@ -247,19 +257,28 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
         // as individual window frames shrink below a pixel.
         let suite = vec2f(floor((tile.x + floorSeed * 3.0) / 4.0), tile.y);
         let pool = facadeRandom(suite, f.seed);
-        let occupancy = 0.20 * variation + 0.52 * pool + 0.28 * floorSeed;
+        // Office floors light up in strips while lower flats retain individual rooms.
+        // Offset the tenancy pattern by building, never by the moving camera.
+        let office = tall * smoothstep(0.28, 0.66, finish);
+        let apartment = 0.20 * variation + 0.52 * pool + 0.28 * floorSeed;
+        let tenancy = 0.09 * variation + 0.24 * pool + 0.67 * floorSeed;
+        let occupancy = mix(apartment, tenancy, office);
         let lit = smoothstep(0.56, 0.82, occupancy);
         let light = mix(vec3f(1.0, 0.72, 0.38), vec3f(1.0, 0.93, 0.75), floorSeed);
         let cool = select(light, vec3f(0.56, 0.79, 0.99), jade);
         let glow = lit * mix(0.35, 0.86, variation) * (1.0 - frame) * front;
         let sky = select(vec3f(0.34, 0.38, 0.52), vec3f(0.16, 0.26, 0.42), night);
-        let wall = mix(base, sky, (0.15 + 0.47 * t) * (0.4 + 0.55 * tall));
+        let wall = mix(base, sky, (0.10 + 0.37 * t) * (0.35 + 0.54 * tall));
         let paneShade = mix(0.13, 0.32, tall) * front * visible;
         let crown = rim * tower * select(0.04, 0.34, f.seed > 0.59);
         let lobbyLight = (1.0 - aboveShop) * (0.07 + 0.12 * pool) * floorPane;
-        let ambient = (1.0 - visible) * (0.013 + 0.024 * f.seed) * tall;
+        let ambient = (1.0 - visible) * (0.012 + 0.022 * f.seed) * tall;
+        let lantern = tower * smoothstep(0.74, 0.98, f.seed);
+        let topFloor = smoothstep(top - 3.6 * floorHeight, top - 1.5 * floorHeight, z);
+        let penthouse = topFloor * lantern * front * (1.0 - rim) * visible;
         let lamps = (max(glow, lobbyLight) * visible + ambient) * detail;
-        let facade = mix(wall * (1.0 - paneShade), cool, lamps + crown * visible);
+        let occupied = max(lamps, 0.42 * penthouse) + crown * visible;
+        let facade = mix(wall * (1.0 - paneShade), cool, saturate(occupied));
         return mix(facade, wall * 1.06, roof);
     }
 
@@ -278,7 +297,9 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     let glass = mix(gradient, vec3f(0.96, 0.97, 0.99), 0.38 * reflectance);
     let glint = facadeBand(t + u * 0.006, 0.74 + 0.21 * f.seed, 0.094, 0.07);
     let highlight = glint * tower * select(0.092, 0.025, sandstone || porcelain);
-    let sky = glass * (0.941 + 0.07 * variation + 0.036 * floorSeed - 0.13 * reveal + highlight);
+    let depth = windowDepth(p, aa, pane, tower, width) * aboveShop;
+    let grain = 0.941 + 0.07 * variation + 0.036 * floorSeed;
+    let sky = glass * (grain - 0.13 * reveal + highlight + depth);
     let masonry = mix(base, enamel, 0.55 + 0.41 * tall);
     let facade = mix(masonry, sky, glazing * front * (1.0 - frame));
     let far = mix(base, mix(enamel, gradient, 0.52), glassRatio);
