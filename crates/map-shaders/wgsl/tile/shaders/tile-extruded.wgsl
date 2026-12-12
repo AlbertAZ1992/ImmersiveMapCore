@@ -39,8 +39,10 @@ struct BuildingDraw {
     model: mat4x4f,
     metersToWorldZ: f32,
     modelZScale: f32,
-    padding1: f32,
-    padding2: f32,
+    // Zero keeps the original style. Otherwise styles[facadeStart + ordinal]
+    // carries (anchorX, anchorY, roofHeight, persistent feature seed).
+    facadeStart: f32,
+    facadeMode: f32,
 }
 
 @group(1) @binding(0) var<storage, read> draws: array<BuildingDraw>;
@@ -78,6 +80,8 @@ struct ExtrudedVertexOut {
     @location(3) @interpolate(flat) metersToWorldZ: f32,
     // The world z of the ground the building stands on, its lift: the depth cue counts the height from it.
     @location(4) @interpolate(flat) groundZ: f32,
+    @location(5) local: vec3f,
+    @location(6) @interpolate(flat) facade: vec3f,
 }
 
 @vertex
@@ -92,6 +96,15 @@ fn tileExtrudedVertex(in: ExtrudedVertexIn, @builtin(instance_index) drawIndex: 
     out.worldPosition = worldPosition.xyz;
     out.worldNormal = normalize(normalMatrix * vec3f(in.normalXY, in.normalZ));
     out.color = styles[in.styleIndex].rgb;
+    let address = u32(draw.facadeStart) + in.buildingOrdinal;
+    if (draw.facadeMode > 0.0 && draw.facadeStart > 0.0 && address < arrayLength(&styles)) {
+        let record = styles[address];
+        // The default parser expands each metre to eight z units at anchor zoom 16.
+        let metres = draw.model[0].x / max(8.0 * draw.metersToWorldZ, 1e-9);
+        let local = vec3f(localPosition.xy - record.xy, f32(in.position.z) * 0.25);
+        out.local = local * metres;
+        out.facade = vec3f(record.z * metres, record.w, draw.facadeMode);
+    }
     out.metersToWorldZ = draw.metersToWorldZ;
     out.groundZ = buildingLiftLocalZ(in.buildingOrdinal, draw.modelZScale) * draw.modelZScale;
     return out;
@@ -121,6 +134,114 @@ fn extrudedDepthCueShade(worldNormal: vec3f, heightMeters: f32, lightDirection: 
     return orientationShade * gradient;
 }
 
+// Keep the glass and masonry legible without aliasing when a storey falls below a pixel.
+fn facadeBand(x: f32, centre: f32, width: f32, aa: f32) -> f32 {
+    return 1.0 - smoothstep(width - aa, width + aa, abs(x - centre));
+}
+
+fn facadeRandom(cell: vec2f, seed: f32) -> f32 {
+    var p = fract(vec3f(cell.xyx) * vec3f(0.1031, 0.1030, 0.0973) + seed);
+    p += dot(p, p.yzx + vec3f(33.33));
+    return fract((p.x + p.y) * p.z);
+}
+
+struct FacadeSample {
+    local: vec3f,
+    top: f32,
+    seed: f32,
+    mode: f32,
+    normal: vec3f,
+    pixel: vec3f,
+    view: vec3f,
+}
+
+// Place horizontal courses between a ground-floor shopfront and a parapet.
+// The coordinate frame belongs to the building, so panning never scrolls the windows.
+fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
+    let u = dot(f.local.xy, vec2f(-f.normal.y, f.normal.x));
+    let finish = fract(f.seed * 11.3);
+    let porcelain = finish < 0.31;
+    let sandstone = finish > 0.76;
+    let jade = finish >= 0.31 && finish < 0.49;
+    let z = f.local.z;
+    let top = max(1.0, f.top);
+    let t = saturate(z / top);
+    let tall = smoothstep(19.0, 61.0, top);
+    let tower = smoothstep(42.0, 114.0, top);
+    let night = f.mode > 2.5;
+    let dusk = f.mode > 1.5 && !night;
+    let vertical = f.seed > 0.64;
+    let ribbon = f.seed < 0.27;
+    let bay = mix(3.8, 5.2, fract(f.seed * 13.7)) * select(1.0, 0.69, vertical);
+    let lobby = mix(3.3, 6.0, tall);
+    let floors = max(1.0, round((top - lobby) / mix(3.65, 4.65, tower)));
+    let floorHeight = max(2.4, (top - lobby) / floors);
+    let uv = vec2f(u / bay + 0.5, (z - lobby) / floorHeight);
+    let tile = floor(uv);
+    let p = fract(uv);
+    let pixel = vec2f(dot(abs(f.normal.yx), f.pixel.xy), f.pixel.z);
+    let aa = clamp(0.54 * pixel / vec2f(bay, floorHeight), vec2f(0.012), vec2f(0.52));
+    let visible = 1.0 - smoothstep(0.18, 0.54, max(aa.x, aa.y));
+    let width = select(select(0.35, 0.475, ribbon), 0.395, vertical);
+    let height = select(mix(0.32, 0.412, tower), 0.485, vertical);
+    let windowX = facadeBand(p.x, 0.5, width, aa.x);
+    let windowY = facadeBand(p.y, 0.51, height, aa.y);
+    let pane = windowX * windowY;
+    let glazing = mix(0.25, select(0.87, 0.42, porcelain || sandstone), tall);
+    let floorPane = facadeBand(fract(u / 4.1), 0.5, 0.434, aa.x);
+    let aboveShop = smoothstep(lobby - 0.45, lobby + 0.12, z);
+    let front = mix(floorPane * 0.82, pane, aboveShop);
+    let rim = 1.0 - smoothstep(0.25, mix(0.8, 1.72, tall), top - z);
+    let cornice = facadeBand(z, lobby, 0.43, max(0.08, pixel.y * 0.6));
+    let band = facadeBand(fract(uv.y / 8.0), 0.04, 0.043, max(0.007, aa.y / 8.0));
+    let frame = max(max(rim, cornice), band * 0.8 * tall);
+    let shade = smoothstep(0.0, min(16.0, top * 0.8), z);
+    let reflectance = pow(1.0 - saturate(dot(f.view, f.normal)), 2.0);
+    let floorSeed = facadeRandom(vec2f(0.0, tile.y), f.seed);
+    let variation = facadeRandom(tile, f.seed);
+    let roof = smoothstep(0.36, 0.93, f.normal.z);
+    let detail = smoothstep(5.0, 11.0, top);
+    let glassRatio = mix(0.33, 0.9, tall) * mix(0.54, 1.0, tower);
+    if (night || dusk) {
+        let pool = facadeRandom(floor(tile / vec2f(3.0, 2.0)), f.seed);
+        let occupancy = 0.41 * variation + 0.38 * pool + 0.21 * floorSeed;
+        let lit = smoothstep(0.57, 0.78, occupancy);
+        let light = mix(vec3f(1.0, 0.72, 0.38), vec3f(1.0, 0.93, 0.75), floorSeed);
+        let cool = select(light, vec3f(0.56, 0.79, 0.99), jade);
+        let glow = lit * mix(0.35, 0.86, variation) * (1.0 - frame) * front;
+        let sky = select(vec3f(0.34, 0.38, 0.52), vec3f(0.16, 0.26, 0.42), night);
+        let wall = mix(base, sky, (0.15 + 0.47 * t) * (0.4 + 0.55 * tall));
+        let paneShade = mix(0.13, 0.32, tall) * front * visible;
+        let crown = rim * tower * select(0.04, 0.34, f.seed > 0.59);
+        let lobbyLight = (1.0 - aboveShop) * (0.07 + 0.12 * pool) * floorPane;
+        let lamps = max(glow, lobbyLight) * visible * detail;
+        let facade = mix(wall * (1.0 - paneShade), cool, lamps + crown * visible);
+        return mix(facade, wall * 1.06, roof);
+    }
+
+    let wallWarm = vec3f(0.962, 0.874, 0.798);
+    let wallCool = vec3f(0.855, 0.911, 0.922);
+    let stone = mix(wallCool, wallWarm, smoothstep(0.26, 0.82, finish));
+    let enamel = mix(stone, vec3f(1.0, 0.979, 0.942), 0.48 * tall);
+    let reveal = facadeBand(p.y, 0.5 + height - 0.03, 0.062, aa.y) * windowX;
+    let roofColor = mix(base, stone, 0.48 + 0.3 * tall);
+    let azure = mix(vec3f(0.42, 0.61, 0.76), vec3f(0.68, 0.83, 0.94), t);
+    let teal = mix(vec3f(0.48, 0.66, 0.71), vec3f(0.7, 0.85, 0.86), t);
+    let silver = mix(vec3f(0.61, 0.676, 0.728), wallCool, t);
+    let bronze = mix(vec3f(0.58, 0.57, 0.583), vec3f(0.881, 0.824, 0.775), t);
+    let panes = select(select(azure, teal, jade), silver, porcelain);
+    let gradient = mix(silver, select(panes, bronze, sandstone), 0.44 + 0.56 * tall);
+    let glass = mix(gradient, vec3f(0.96, 0.97, 0.99), 0.38 * reflectance);
+    let glint = facadeBand(t + u * 0.006, 0.74 + 0.21 * f.seed, 0.094, 0.07);
+    let highlight = glint * tower * select(0.092, 0.025, sandstone || porcelain);
+    let sky = glass * (0.941 + 0.07 * variation + 0.036 * floorSeed - 0.13 * reveal + highlight);
+    let masonry = mix(base, enamel, 0.55 + 0.41 * tall);
+    let facade = mix(masonry, sky, glazing * front * (1.0 - frame));
+    let far = mix(base, mix(enamel, gradient, 0.52), glassRatio);
+    let surface = mix(far, facade, visible * detail) * (0.905 + 0.095 * shade);
+    return mix(surface, roofColor, roof);
+}
+
 // The flat base colour darkened where the static sun is occluded: walls
 // turned from the sun are self-shadowed by the same factor as cast shadows.
 // The cues fade out with the shadow, so a shadowed face keeps the pure
@@ -132,7 +253,16 @@ fn tileExtrudedFragment(in: ExtrudedVertexOut) -> @location(0) vec4f {
     let heightMeters = (in.worldPosition.z - in.groundZ) / max(in.metersToWorldZ, 1e-9);
     let depthCueShade = extrudedDepthCueShade(normal, min(heightMeters, 1.0e4), shadow.lightDirection.xyz);
     let appliedCue = mix(1.0, depthCueShade, shadowFactor);
-    let color = in.color * appliedCue * shadowColorMultiplier(shadow, shadowFactor);
+    let footprint = fwidth(in.local);
+    var finish = in.color;
+    var cue = appliedCue;
+    if (in.facade.z > 0.0) {
+        let view = normalize(camera.eye - in.worldPosition);
+        let f = FacadeSample(in.local, in.facade.x, in.facade.y, in.facade.z, normal, footprint, view);
+        finish = facadeFinish(f, in.color);
+        cue = mix(1.0, appliedCue, select(0.72, 0.35, in.facade.z > 1.5));
+    }
+    let color = finish * cue * shadowColorMultiplier(shadow, shadowFactor);
     return vec4f(applyGroundFog(color, in.worldPosition, buildingFog), 1.0);
 }
 
