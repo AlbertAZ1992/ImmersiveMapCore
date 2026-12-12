@@ -358,8 +358,10 @@ impl ProtomapsBasemapDefaultMapStyle {
             }
             Some("wetland") => self.painted_style(18, |layers| layers.wetland, fade),
             Some("glacier" | "ice") => self.painted_style(19, |layers| layers.ice, fade),
-            Some("sand" | "beach" | "bare_rock" | "rock" | "quarry" | "scree" | "shingle") => {
-                self.painted_style(20, |layers| layers.sand, fade)
+            Some("sand" | "beach" | "shingle") => self.painted_style(20, |layers| layers.sand, fade),
+            // The same rock tone as the overview, separate from beaches and dunes.
+            Some("bare_rock" | "rock" | "quarry" | "scree") => {
+                self.painted_style(22, |layers| layers.biomes.barren_cover, fade)
             }
             Some("aerodrome" | "airfield" | "runway" | "taxiway" | "apron" | "helipad") => {
                 self.painted_style(21, |layers| layers.aeroway, fade)

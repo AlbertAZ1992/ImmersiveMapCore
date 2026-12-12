@@ -129,9 +129,12 @@ impl ProtomapsBasemapDefaultMapStyle {
             // stroke in the water's colour, stated in points and held there
             // at every zoom. It crosses the river under the bridges' decks.
             Some("ferry") => {
+                // Let pigment and reflections show through the ferry stroke.
+                let mut tone = self.theme.layers.water;
+                tone[3] *= 0.32;
                 return FeatureStyle::point_locked_line(
                     33,
-                    self.theme.layers.water,
+                    tone,
                     Self::FERRY_WIDTH_POINTS,
                     Self::FERRY_DASH_POINTS,
                     Self::FERRY_GAP_POINTS,

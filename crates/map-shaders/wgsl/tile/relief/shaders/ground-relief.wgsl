@@ -115,8 +115,16 @@ fn groundReliefHillshade(color: vec3f, textureUV: vec2f, worldPosition: vec3f) -
     let facing = dot(normal, light) - light.z;
     let lit = select(facing / max(light.z, 1e-3), facing / max(1.0 - light.z, 1e-3), facing >= 0.0);
     let tint = select(relief.hillshadeShadowColor, relief.hillshadeHighlightColor, lit >= 0.0);
-    let share = saturate(abs(lit) * amount) * tint.a;
-    return mix(color, tint.rgb, share);
+    // An oblique light shows secondary ridges without tinting flat city blocks.
+    let slope = smoothstep(0.003, 0.095, 1.0 - normal.z);
+    let contrast = 1.0 + slope * (0.68 - 0.46 * saturate(abs(lit)));
+    // Preserve the cut of steep, high ridges under a soft daytime hillshade.
+    // No snow line is inferred here. Ice comes from mapped glacier polygons.
+    let height = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV, 0.0).r;
+    let alpine = smoothstep(1300.0, 3400.0, height) * slope;
+    let share = saturate(abs(lit) * amount * contrast * (1.0 + alpine)) * tint.a;
+    let cool = select(0.0, alpine * 0.62, lit < 0.0);
+    return mix(color, tint.rgb, share * (1.0 + cool));
 }
 
 // A colour of the ground darkened by how much the terrain around the point

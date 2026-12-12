@@ -90,6 +90,21 @@ pub fn hash(x: u32, y: u32, salt: u32) -> u32 {
     h
 }
 
+/// Neighbouring lattice cells share a stand of trees across tile boundaries.
+/// Vary which trees survive thinning, keeping every zoom a stable prefix.
+fn grove(x: i64, y: i64, salt: u32) -> f32 {
+    let sample = |a, b| (hash(a, b, salt ^ 0x4372_6F77) >> 16) as f32 / 65535.0;
+    let (i, j) = ((x >> 3) as u32, (y >> 3) as u32);
+    let blend = |a: f32, b: f32, cell: i64| {
+        let t = (cell & 7) as f32 * 0.125;
+        a + (b - a) * t * t * (3.0 - 2.0 * t)
+    };
+    let (east, south) = (i.wrapping_add(1), j.wrapping_add(1));
+    let north_row = blend(sample(i, j), sample(east, j), x);
+    let south_row = blend(sample(i, south), sample(east, south), x);
+    blend(north_row, south_row, y)
+}
+
 fn jitter(h: u32) -> V2 {
     V2::new((h & 0xFF) as f32 / 255.0 - 0.5, ((h >> 8) & 0xFF) as f32 / 255.0 - 0.5) * JITTER_SPAN
 }
@@ -217,7 +232,7 @@ impl<'a> ObstacleIndex<'a> {
         ObstacleIndex { footprints: &obstacles.footprints, bounds, segments, footprint_buckets, segment_buckets }
     }
 
-    fn covers(&self, p: V2, road_clearance: f32) -> bool {
+    fn inside_footprint(&self, p: V2) -> bool {
         let (x, y) = Self::bucket(p);
         let b = y * Self::GRID + x;
         for &i in &self.footprint_buckets[b] {
@@ -230,6 +245,15 @@ impl<'a> ObstacleIndex<'a> {
                 return true;
             }
         }
+        false
+    }
+
+    fn covers(&self, p: V2, road_clearance: f32) -> bool {
+        if self.inside_footprint(p) {
+            return true;
+        }
+        let (x, y) = Self::bucket(p);
+        let b = y * Self::GRID + x;
         for &i in &self.segment_buckets[b] {
             let s = &self.segments[i as usize];
             let reach = s.half_width + road_clearance;
@@ -268,6 +292,9 @@ pub fn scatter(areas: &[Area], mapped: &[MappedTree], tile: Tile, obstacles: &Ob
     let crowns = CrownIndex::new(mapped, units_per_metre);
     let mut candidates: Vec<(f32, TreeInstance)> = Vec::new();
     for tree in mapped {
+        if index.inside_footprint(render_point(tree.tile_point)) {
+            continue;
+        }
         let lx = origin.0 + tree.tile_point.x as f64 * lattice_per_tile_unit;
         let ly = origin.1 + tree.tile_point.y as f64 * lattice_per_tile_unit;
         let h = hash(lx.floor() as i64 as u32, ly.floor() as i64 as u32, MAPPED_SALT);
@@ -324,9 +351,12 @@ pub fn scatter(areas: &[Area], mapped: &[MappedTree], tile: Tile, obstacles: &Ob
                     }
                     let second = hash(h, 0x9E37_79B9, salt);
                     let size = (second & 0xFFFF) as f32 / 65535.0;
-                    let height = area.style.minimum_height_metres + (area.style.maximum_height_metres - area.style.minimum_height_metres) * size;
+                    let stand = grove(cx, cy, salt);
+                    let range = area.style.maximum_height_metres - area.style.minimum_height_metres;
+                    let height = area.style.minimum_height_metres + range * (size * 0.78 + stand * 0.22);
+                    let rank = (second >> 16) as f32 / 65535.0;
                     candidates.push((
-                        ((second >> 16) & 0xFFFF) as f32 / 65535.0,
+                        rank * (0.28 + 2.7 * (1.0 - stand).powi(2)),
                         TreeInstance::new(rp, height * units_per_metre, (h >> 24) as f32 / 255.0, ((h >> 16) & 0xFF) as f32 / 255.0),
                     ));
                 }
@@ -349,6 +379,31 @@ mod tests {
             polygons: vec![Polygon { exterior: ring, interiors: vec![] }],
             style: TreeFillParams { spacing_metres: 8.0, lattice: 1, minimum_height_metres: 8.0, maximum_height_metres: 16.0, road_clearance_metres: 2.0 },
         }
+    }
+
+    #[test]
+    fn mapped_trees_respect_exclusions_and_keep_courtyards() {
+        let tile = Tile::new(16, 39614, 20486);
+        let style = TreePointParams {
+            minimum_height_metres: 5.0,
+            maximum_height_metres: 8.0,
+            crown_clearance_metres: 1.0,
+        };
+        let trees = [500.0, 2000.0].map(|x| MappedTree {
+            tile_point: V2::new(x, 2048.0),
+            style,
+        });
+        let square = |lo, hi| vec![
+            V2::new(lo, lo), V2::new(hi, lo), V2::new(hi, hi), V2::new(lo, hi),
+        ];
+        let block = Footprint {
+            exterior: square(0.0, 4096.0),
+            interiors: vec![square(1000.0, 3000.0)],
+        };
+        let obstacles = Obstacles { footprints: vec![block], roads: vec![] };
+        let visible = scatter(&[], &trees, tile, &obstacles, 10);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].position.x, 2000.0);
     }
 
     #[test]

@@ -203,9 +203,12 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     let detail = smoothstep(5.0, 11.0, top);
     let glassRatio = mix(0.33, 0.9, tall) * mix(0.54, 1.0, tower);
     if (night || dusk) {
-        let pool = facadeRandom(floor(tile / vec2f(3.0, 2.0)), f.seed);
-        let occupancy = 0.41 * variation + 0.38 * pool + 0.21 * floorSeed;
-        let lit = smoothstep(0.57, 0.78, occupancy);
+        // Occupied rooms span several bays. Floors share a little ambient light
+        // as individual window frames shrink below a pixel.
+        let suite = vec2f(floor((tile.x + floorSeed * 3.0) / 4.0), tile.y);
+        let pool = facadeRandom(suite, f.seed);
+        let occupancy = 0.20 * variation + 0.52 * pool + 0.28 * floorSeed;
+        let lit = smoothstep(0.56, 0.82, occupancy);
         let light = mix(vec3f(1.0, 0.72, 0.38), vec3f(1.0, 0.93, 0.75), floorSeed);
         let cool = select(light, vec3f(0.56, 0.79, 0.99), jade);
         let glow = lit * mix(0.35, 0.86, variation) * (1.0 - frame) * front;
@@ -214,7 +217,8 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
         let paneShade = mix(0.13, 0.32, tall) * front * visible;
         let crown = rim * tower * select(0.04, 0.34, f.seed > 0.59);
         let lobbyLight = (1.0 - aboveShop) * (0.07 + 0.12 * pool) * floorPane;
-        let lamps = max(glow, lobbyLight) * visible * detail;
+        let ambient = (1.0 - visible) * (0.013 + 0.024 * f.seed) * tall;
+        let lamps = (max(glow, lobbyLight) * visible + ambient) * detail;
         let facade = mix(wall * (1.0 - paneShade), cool, lamps + crown * visible);
         return mix(facade, wall * 1.06, roof);
     }
@@ -242,6 +246,33 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     return mix(surface, roofColor, roof);
 }
 
+// A shared roof and plinth treatment. The seed belongs to an OSM feature,
+// so adjoining pieces of a footprint keep the same finish across tile edges.
+fn blockFinish(in: ExtrudedVertexOut, normal: vec3f, base: vec3f, pixel: vec3f) -> vec3f {
+    let height = in.facade.x;
+    if (height <= 0.0) { return base; }
+    let seed = in.facade.y;
+    let roof = smoothstep(0.38, 0.92, normal.z);
+    let low = 1.0 - smoothstep(9.0, 48.0, height);
+    let wall = saturate(in.local.z / max(1.0, min(12.0, height)));
+    let relief = 1.0 - (1.0 - wall) * (1.0 - roof) * 0.085;
+    let light = (seed - 0.53) * (0.065 + low * 0.085);
+    let gain = relief * (1.0 + light * mix(0.48, 1.0, roof));
+
+    // Warm clay and cool zinc are restricted to the day facade material.
+    var surface = base;
+    if (in.facade.z < 1.5) {
+        let warm = smoothstep(0.68, 0.96, seed);
+        let mineral = mix(vec3f(0.68, 0.78, 0.81), vec3f(0.92, 0.70, 0.54), warm);
+        surface = mix(base, mineral, roof * (0.19 + 0.30 * low));
+    }
+    let reveal = 1.0 - smoothstep(0.15, 1.35, max(pixel.x, pixel.y));
+    let seam = abs(fract(in.local.x * 0.36 + seed) - 0.5);
+    let rib = 1.0 - smoothstep(0.02, 0.06 + pixel.x * 0.35, seam);
+    let shade = 1.0 - roof * low * rib * reveal * 0.083;
+    return surface * shade * gain;
+}
+
 // The flat base colour darkened where the static sun is occluded: walls
 // turned from the sun are self-shadowed by the same factor as cast shadows.
 // The cues fade out with the shadow, so a shadowed face keeps the pure
@@ -259,7 +290,7 @@ fn tileExtrudedFragment(in: ExtrudedVertexOut) -> @location(0) vec4f {
     if (in.facade.z > 0.0) {
         let view = normalize(camera.eye - in.worldPosition);
         let f = FacadeSample(in.local, in.facade.x, in.facade.y, in.facade.z, normal, footprint, view);
-        finish = facadeFinish(f, in.color);
+        finish = blockFinish(in, normal, facadeFinish(f, in.color), footprint);
         cue = mix(1.0, appliedCue, select(0.72, 0.35, in.facade.z > 1.5));
     }
     let color = finish * cue * shadowColorMultiplier(shadow, shadowFactor);

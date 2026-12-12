@@ -240,10 +240,31 @@ fn ecmPigmentNoise(uv: vec2f, period: i32) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Atlas and Night in 3D. The vector pass and the distant raster bake share
+// the same periodic field. A moving camera never drags the pattern along.
+fn ecmWaterBody(rgb: vec3f, uv: vec2f) -> vec3f {
+    let current = ecmPigmentNoise(uv, 3) - 0.5;
+    let flow = vec2f(uv.x, uv.y * 2.0 + current * 0.24);
+    let swell = ecmPigmentNoise(flow, 8) - 0.5;
+    let light = 0.068 * current + 0.026 * swell;
+    return rgb * (1.0 + light) + vec3f(0.0, 0.015, 0.012) * current;
+}
+
+fn ecmGroveColor(rgb: vec3f, uv: vec2f, wood: bool) -> vec3f {
+    let stand = ecmPigmentNoise(uv, 9);
+    let edge = ecmPigmentNoise(uv, 34);
+    let canopy = ecmPigmentNoise(uv, 97);
+    let density = smoothstep(0.20, 0.82, 0.48 * stand + 0.32 * edge + 0.20 * canopy);
+    let light = (0.5 - density) * 0.20 + (canopy - 0.5) * 0.06;
+    let reach = select(0.52, 1.0, wood);
+    return rgb * (1.0 + (light - 0.04) * reach);
+}
+
 /// Identifies water fills tagged by EveryCityMap sentinel alphas
-/// (`0.996` watercolor water, `0.994` standard 3D water, `0.988` sumi-e wash water).
+/// (`0.996` watercolor water, `0.984` lit water, `0.994` flat water, `0.988` sumi-e wash water).
 fn ecmIsWaterAlpha(alpha: f32) -> bool {
-    return abs(alpha - 0.996) < 0.0015
+    return abs(alpha - 0.984) < 0.0015
+        || abs(alpha - 0.996) < 0.0015
         || abs(alpha - 0.994) < 0.0015
         || abs(alpha - 0.988) < 0.0015;
 }
@@ -252,7 +273,14 @@ fn ecmIsWaterAlpha(alpha: f32) -> bool {
 /// by sentinel alphas (`0.996` watercolor water, `0.992` watercolor greenspace,
 /// `0.988` sumi-e ink-wash water, `0.994` standard water), normalizing alphas
 /// back to 1.0 while standard opaque fills (`1.0`) pass through unchanged.
-fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f) -> vec4f {
+fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
+    if (abs(color.a - 0.984) < 0.0015) {
+        return vec4f(ecmWaterBody(color.rgb, tileUV), 1.0);
+    }
+    let wood = abs(color.a - 0.980) < 0.0015;
+    if (wood || abs(color.a - 0.976) < 0.0015) {
+        return vec4f(ecmGroveColor(color.rgb, tileUV, wood), 1.0);
+    }
     if (abs(color.a - 0.994) < 0.0015) {
         return vec4f(color.rgb, 1.0);
     }
@@ -267,21 +295,30 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f) -> vec4f {
     if (mode == 0) {
         return color;
     }
-    let broad = ecmPigmentNoise(tileUV, 4);
-    let pool = ecmPigmentNoise(tileUV, 16);
-    let fiber = ecmPigmentNoise(tileUV, 64);
-    let deposit = max(0.0, broad - 0.32) * 0.44 + max(0.0, pool - 0.45) * 0.16;
-    let lift = max(0.0, 0.62 - broad) * 0.42;
-    var pigment = vec3f(0.24, 0.74, 0.88);
-    var paper = vec3f(0.86, 0.96, 0.99);
+    // Use the print theme's pigment and paper, including its deposit and lift curves.
+    // Blend two integer frequencies when overzooming the source so the pigment
+    // stays attached to the map while individual pools remain visible up close.
+    let scale = clamp(zoom - 12.45, 0.0, 5.0);
+    let period = i32(exp2(floor(scale))) * 4;
+    let t = smoothstep(0.0, 1.0, fract(scale));
+    let drift = vec2f(ecmPigmentNoise(tileUV, 5), ecmPigmentNoise(tileUV.yx, 7));
+    let uv = tileUV + (drift - 0.5) * 0.055;
+    let broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
+    let pool = mix(ecmPigmentNoise(uv, period * 4), ecmPigmentNoise(uv, period * 8), t);
+    let fiber = ecmPigmentNoise(tileUV, 211);
+    let deposit = max(0.0, broad - 0.30) * 0.50 + max(0.0, pool - 0.45) * 0.18;
+    let lift = max(0.0, 0.65 - broad) * 0.75;
+    var pigment = vec3f(64, 156, 190) / 255.0;
+    var paper = vec3f(245, 243, 237) / 255.0;
     if (mode == 2) {
-        pigment = vec3f(0.46, 0.78, 0.42);
-        paper = vec3f(0.92, 0.97, 0.88);
+        pigment = select(vec3f(64, 140, 122), vec3f(130, 175, 103), color.r > 0.6) / 255.0;
+        if (color.r > 0.8) { pigment = vec3f(171, 185, 118) / 255.0; }
     } else if (mode == 3) {
-        pigment = vec3f(0.36, 0.74, 0.84);
-        paper = vec3f(0.92, 0.97, 0.98);
+        pigment = vec3f(89, 169, 196) / 255.0;
+        paper = vec3f(252, 247, 236) / 255.0;
     }
-    let painted = mix(color.rgb, pigment, clamp(deposit, 0.0, 1.0));
-    let lifted = mix(painted, paper, clamp(lift, 0.0, 1.0)) + vec3f((fiber - 0.5) * 0.012);
-    return vec4f(clamp(lifted, vec3f(0.0), vec3f(1.0)), 1.0);
+    let painted = mix(color.rgb, pigment, deposit);
+    let lifted = mix(painted, paper, lift) + vec3f((fiber - 0.5) * (3.0 / 255.0));
+    let opacity = select(0.92, 0.94, mode == 3);
+    return vec4f(saturate(mix(color.rgb, lifted, select(opacity, 0.72, mode == 2))), 1.0);
 }

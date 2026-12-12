@@ -242,20 +242,21 @@ impl TileMvtParser {
                     outline_ids.insert(f.id());
                 }
                 let keeps_quarters = self.options.keeps_quarters(tile.z);
+                // A footprint below half an 8-bit alpha step is invisible. Keep it
+                // out of the opaque ground mesh, while preserving the raised volume.
+                let footprint = extrusion.color[3] >= 0.5 / 255.0;
                 for polygon in &polygons {
                     let Some(geometry) = parse.parse_geometry(polygon, TILE_EXTENT) else { continue };
-                    let Some(info) = info else {
-                        result.append_ground(geometry.parsed, extrusion.key, LinePlacement::Ground);
-                        continue;
-                    };
-                    if !keeps_quarters {
-                        if let Some(c) = r.buildings.candidate(polygon, &geometry, extrusion.key, &info, None) {
-                            candidates.push(c);
-                        }
-                        result.append_ground(geometry.parsed, extrusion.key, LinePlacement::Ground);
-                        continue;
+                    if !keeps_quarters
+                        && let Some(info) = info
+                        && let Some(c) = r.buildings.candidate(polygon, &geometry, extrusion.key, &info, None)
+                    {
+                        candidates.push(c);
                     }
-                    result.append_ground(geometry.parsed, extrusion.key, LinePlacement::Ground);
+                    if footprint {
+                        result.append_ground(geometry.parsed, extrusion.key, LinePlacement::Ground);
+                    }
+                    let Some(info) = info.filter(|_| keeps_quarters) else { continue };
                     // A tile kept by quarters cuts each volume at the quarters' edges.
                     for q in 0..quarters::COUNT {
                         if let Some(piece) = parse.parse_geometry_within(polygon, quarters::square(q))
