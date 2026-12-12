@@ -1,16 +1,18 @@
 // Copyright (c) 2025-2026 Artem Bobkin.
 // SPDX-License-Identifier: MIT
 
-//! Shoreline rim and coastal shelf ribbons derived from `water` / `lake`
+//! Shoreline, shelf and blueprint outline ribbons derived from
 //! polygon rings, skipping clipped tile boundaries so oceans, bays, harbors,
 //! and lakes read with crisp coastal edges instead of flat cutouts.
 
-use map_style::style::{FillStyle, LineGeometryStyle, LinePass, LinePlacement, ZoomFade};
+use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
+use map_style::style::{
+    FillStyle, LineGeometryStyle, LinePass, LinePlacement, WidthRamp, ZoomFade,
+};
 use mvt::geometry::{Point, Polygon};
 
 use crate::coordinate_space::TILE_EXTENT;
 use crate::geom::V2;
-use crate::ground_subdivider;
 use crate::options::TileParseOptions;
 use crate::parse_line::{LineClipper, LineOptions, ParseLine};
 use crate::tile::Tile;
@@ -33,17 +35,20 @@ const BORDER_EPSILON: f32 = 2.0;
 const DUPLICATE_EPSILON_SQ: f32 = 0.04;
 const MIN_RING_SPAN: f32 = 8.0;
 
-pub fn append_water_shorelines(
-    layer_name: &str,
+pub fn append_polygon_edges(
     fill: &FillStyle,
     polygons: &[Polygon],
     tile: Tile,
     options: &TileParseOptions,
     result: &mut ReadingStageResult,
 ) {
-    if tile.z < MINIMUM_TILE_ZOOM || (layer_name != "water" && layer_name != "lake") {
-        return;
-    }
+    let (rim_key, shelf_key_opt, rim_pass, shelf_pass_opt) = match fill.key {
+        Style::WATER_KEY if tile.z >= MINIMUM_TILE_ZOOM => shoreline_passes(fill, tile.z),
+        Style::BLUEPRINT_FILL if tile.z >= 12 => {
+            (Style::BLUEPRINT_EDGE, None, blueprint_pass(), None)
+        }
+        _ => return,
+    };
 
     let clipper = LineClipper::new();
     let parse_line = ParseLine::new();
@@ -58,8 +63,6 @@ pub fn append_water_shorelines(
     }
 
     let subdivision_step = options.relief_subdivision_step(tile.z);
-    let _sphere_subdivide = ground_subdivider::step_for_tile_zoom(tile.z).is_some();
-    let (rim_key, shelf_key_opt, rim_pass, shelf_pass_opt) = shoreline_passes(fill, tile.z);
 
     result.register_style(BakedStyle::from_pass(&rim_pass), rim_key, LinePlacement::Ground);
     if let (Some(shelf_key), Some(shelf_pass)) = (shelf_key_opt, &shelf_pass_opt) {
@@ -129,6 +132,21 @@ pub fn append_water_shorelines(
     }
 }
 
+fn blueprint_pass() -> LinePass {
+    let ink = [124.0 / 255.0, 180.0 / 255.0, 238.0 / 255.0, 0.78];
+    LinePass {
+        line_width_points: 0.95,
+        point_width_ramp: Some(WidthRamp {
+            start_width_points: 0.45,
+            start_zoom: 12.35,
+            end_zoom: 15.35,
+            start_alpha: 0.35 / 0.78,
+        }),
+        zoom_fade: ZoomFade::fade_in(12.25, 12.35),
+        ..LinePass::new(Style::BLUEPRINT_EDGE, ink, LineGeometryStyle::new(48.0))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_ribbon(
     points: &[V2],
@@ -144,7 +162,7 @@ fn append_ribbon(
     let line_options = LineOptions {
         start_cap_round,
         end_cap_round,
-        line_join_round: true,
+        line_join_round: pass.key != Style::BLUEPRINT_EDGE,
         feather_start: false,
         feather_end: false,
         emits_arc_length: false,
@@ -319,6 +337,15 @@ fn blend(a: f32, b: f32, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blueprint_ink_has_its_own_slot_and_a_print_width_ramp() {
+        let ink = blueprint_pass();
+        assert!(ink.key > Style::BLUEPRINT_FILL);
+        let ramp = ink.point_width_ramp.unwrap();
+        assert_eq!(ramp.width_points(12.0, ink.line_width_points), 0.45);
+        assert!((ramp.width_points(16.0, ink.line_width_points) - 0.95).abs() < 0.001);
+    }
 
     #[test]
     fn skips_tile_boundary_edges_and_keeps_interior_coastline() {

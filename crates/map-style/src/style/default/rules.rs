@@ -183,7 +183,10 @@ impl ProtomapsBasemapDefaultMapStyle {
                 if data.geometry != FeatureGeometry::Polygon {
                     return FeatureStyle::Hidden;
                 }
-                if parse_float_value(props.get("render_height")).is_some_and(|h| h <= 0.0) {
+                if parse_float_value(props.get("render_height")).is_some_and(|h| h <= 0.0)
+                    || parse_bool_value(props.get("underground"))
+                    || parse_int_value(props.get("layer")).is_some_and(|layer| layer < 0)
+                {
                     return FeatureStyle::Hidden;
                 }
                 self.building_style(data.facts, subclass.or(class))

@@ -9,6 +9,32 @@ use crate::style::default::ProtomapsBasemapDefaultMapStyle;
 use crate::style::{ExtrusionStyle, FeatureStyle, FillStyle, ZoomFade};
 
 impl ProtomapsBasemapDefaultMapStyle {
+    pub const BLUEPRINT_FILL: u8 = 60;
+    pub const BLUEPRINT_EDGE: u8 = 61;
+    const FIGURE_FILL: u8 = 62;
+
+    // Compare sends the print palette's alpha and square corners for its two
+    // diagram styles. Keep these footprints independent of land-use colours.
+    fn diagram_fill(&self) -> Option<FillStyle> {
+        let features = &self.theme.features;
+        if features.building_edge_radius != 0.0 {
+            return None;
+        }
+        let color = features.building_fill_color;
+        let key = if (color[3] - 0.72).abs() < 0.001 {
+            Self::BLUEPRINT_FILL
+        } else if (color[3] - 0.96).abs() < 0.001 {
+            Self::FIGURE_FILL
+        } else {
+            return None;
+        };
+        // The Immersive camera trails the reference zoom by 0.65.
+        Some(FillStyle {
+            zoom_fade: ZoomFade::fade_in(11.55, 12.55),
+            ..FillStyle::new(key, color)
+        })
+    }
+
     /// The height, in metres, of a building the tile states no height for.
     /// The basemap leaves `height` out when the source tags neither a height
     /// nor a storey count, which is common for low buildings, and without a
@@ -29,6 +55,9 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         }
         if !features.building_extrusion {
+            if let Some(fill) = self.diagram_fill() {
+                return FeatureStyle::Fill(fill);
+            }
             let layers = &self.theme.layers;
             if layers.commercial != layers.industrial
                 && matches!(
