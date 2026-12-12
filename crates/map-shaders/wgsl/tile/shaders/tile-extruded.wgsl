@@ -307,9 +307,11 @@ fn blockFinish(in: ExtrudedVertexOut, normal: vec3f, base: vec3f, pixel: vec3f) 
         surface = mix(base, mineral, roof * (0.19 + 0.30 * low));
     }
     let reveal = 1.0 - smoothstep(0.15, 1.35, max(pixel.x, pixel.y));
-    let seam = abs(fract(in.local.x * 0.36 + seed) - 0.5);
+    let along = select(in.local.x, in.local.y, seed > 0.51);
+    let seam = abs(fract(along * (0.29 + 0.11 * seed) + seed) - 0.5);
     let rib = 1.0 - smoothstep(0.02, 0.06 + pixel.x * 0.35, seam);
-    let shade = 1.0 - roof * low * rib * reveal * 0.083;
+    let zinc = 1.0 - smoothstep(0.52, 0.87, seed);
+    let shade = 1.0 - roof * low * rib * reveal * 0.06 * zinc;
     return surface * shade * gain;
 }
 
