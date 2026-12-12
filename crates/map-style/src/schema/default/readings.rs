@@ -282,12 +282,10 @@ fn openmaptiles_routes<'a>(properties: &FeatureProperties<'_, 'a>, references: &
         let network = trimmed(properties.string(&format!("route_{slot}_network"))).unwrap_or("");
         routes.push(RouteFacts::new(network, text));
     }
-    if routes.is_empty() {
-        if let Some(text) = trimmed(properties.string("ref")) {
-            let network = trimmed(properties.string("network")).unwrap_or("");
-            if !network.is_empty() && network != "road" {
-                routes.push(RouteFacts::new(network, text));
-            }
+    if routes.is_empty() && let Some(text) = trimmed(properties.string("ref")) {
+        let network = trimmed(properties.string("network")).unwrap_or("");
+        if !network.is_empty() && network != "road" {
+            routes.push(RouteFacts::new(network, text));
         }
     }
     if routes.is_empty() {
