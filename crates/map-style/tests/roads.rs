@@ -133,6 +133,16 @@ fn a_ferry_is_a_point_locked_dashed_stroke() {
 }
 
 #[test]
+fn casing_slots_do_not_repaint_ferries_or_airfields_on_mixed_tiles() {
+    let ferry = moscow_road("ferry", None, 14, false, None);
+    for fill in [42, 43, 44, 48, 50, 52, 54, 56] {
+        let key = ProtomapsBasemapDefaultMapStyle::road_casing_key(fill);
+        assert_ne!(key, ferry.key());
+        assert!(![32, 34, 37, 38].contains(&key));
+    }
+}
+
+#[test]
 fn paint_draws_over_every_carriageway() {
     assert!(RoadPassRole::Detail.raw_value() > RoadPassRole::Fill.raw_value());
     assert!(RoadPassRole::Fill.raw_value() > RoadPassRole::Casing.raw_value());

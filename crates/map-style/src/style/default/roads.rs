@@ -33,7 +33,7 @@ pub struct OverviewRoadStroke {
 impl ProtomapsBasemapDefaultMapStyle {
     /// The ferry route's stroke: a dashed line a little heavier than a
     /// regional border, in points.
-    pub const FERRY_WIDTH_POINTS: f32 = 1.2;
+    pub const FERRY_WIDTH_POINTS: f32 = 0.85;
     pub const FERRY_DASH_POINTS: f32 = 6.0;
     pub const FERRY_GAP_POINTS: f32 = 4.0;
 
@@ -131,7 +131,10 @@ impl ProtomapsBasemapDefaultMapStyle {
             Some("ferry") => {
                 // Let pigment and reflections show through the ferry stroke.
                 let mut tone = self.theme.layers.water;
-                tone[3] *= 0.32;
+                for channel in &mut tone[..3] {
+                    *channel *= 0.76;
+                }
+                tone[3] *= 0.42;
                 return FeatureStyle::point_locked_line(
                     33,
                     tone,
@@ -342,20 +345,21 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// Casing keys sort below every road fill (and above buildings at 30):
-    /// below the separate-road zoom the generic ground path draws by
-    /// ascending key, so this is what puts every casing under every fill,
-    /// the same layering the separate-road phases produce at street zoom.
+    /// Casings only occur at street zoom, where the renderer sorts by pass role.
+    /// Keep them away from the keys for waterways, ferries, piers and runways:
+    /// OpenMapTiles ships these in the same layer as roads. The first style
+    /// registered under a key otherwise supplies the whole tile's stroke.
     pub fn road_casing_key(fill_key: u8) -> u8 {
         match fill_key {
-            56 => 39,
-            54 => 38,
-            52 => 37,
-            50 => 36,
-            48 => 35,
-            44 => 34,
-            43 => 33,
-            _ => 32,
+            56 => 79,
+            54 => 78,
+            52 => 77,
+            50 => 76,
+            48 => 75,
+            44 => 74,
+            43 => 73,
+            42 => 72,
+            _ => 71,
         }
     }
 
