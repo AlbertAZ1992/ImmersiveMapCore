@@ -96,6 +96,24 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
+    pub const TRANSIT_DOT_KEY: u8 = 112;
+
+    // Pulse asks for transit details at regional zoom, independently of names.
+    // Use the transport palette, never the station name, as the mark's ink.
+    fn transit_dot(&self, class: Option<&str>, detail: Option<&str>) -> Option<FeatureStyle> {
+        if self.theme.label_visibility.poi_category_minimum_zoom.transit_detail != 9 {
+            return None;
+        }
+        let station = class == Some("railway")
+            && ["station", "halt", "subway", "light_rail", "monorail", "tram_stop"]
+                .contains(&detail?);
+        if !station && class != Some("ferry_terminal") {
+            return None;
+        }
+        let [r, g, b] = self.theme.labels.poi_categories.transport;
+        Some(FeatureStyle::Fill(FillStyle::new(Self::TRANSIT_DOT_KEY, [r, g, b, 0.95])))
+    }
+
     /// The rules applied to one feature (supports both Protomaps Basemap v4
     /// and OpenMapTiles v3 / OpenFreeMap layers).
     pub fn style_feature(&self, data: &FeatureStyleContext<'_>) -> FeatureStyle {
@@ -255,6 +273,9 @@ impl ProtomapsBasemapDefaultMapStyle {
             "poi" => {
                 if data.geometry != FeatureGeometry::Point {
                     return FeatureStyle::Hidden;
+                }
+                if let Some(dot) = self.transit_dot(class, subclass) {
+                    return dot;
                 }
                 let poi_kind = subclass.or(class);
                 if poi_kind == Some("tree") {

@@ -146,6 +146,14 @@ impl TileMvtParser {
                         }
                         r.lines.read(layer, index, tile, &roads, &mut result);
                     }
+                    (FeatureStyle::Fill(fill), GeometryType::Point) => {
+                        crate::transit::append_stops(
+                            fill,
+                            &layer.geometry.points(&f.feature),
+                            self.style.base_colors.map,
+                            &mut result,
+                        );
+                    }
                     (FeatureStyle::Tree(tree), GeometryType::Point) => {
                         // A mapped tree stands where it is, labels or not.
                         r.trees.collect_points(&layer.geometry.points(&f.feature), tree, tile, &mut result);

@@ -848,3 +848,22 @@ fn street_landuse_separates_commercial_civic_residential_industrial_and_park_ton
     assert_eq!(color(&omt_park), themed.layers.park);
     assert!(omt_river.road_style().is_some());
 }
+
+#[test]
+fn pulse_only_marks_stations_not_their_entrances_or_bus_stops() {
+    let mut pulse = default_style();
+    pulse.theme.label_visibility.poi_category_minimum_zoom.transit_detail = 9;
+    pulse.theme.label_visibility.poi_minimum_zoom = 25;
+    let mark = |style: &ProtomapsBasemapDefaultMapStyle, class, detail| {
+        let props = [("class", s(class)), ("subclass", s(detail))];
+        let dot = style_of(style, "poi", &props, 14, FeatureGeometry::Point);
+        dot.key() == ProtomapsBasemapDefaultMapStyle::TRANSIT_DOT_KEY
+    };
+    assert!(mark(&pulse, "railway", "subway"));
+    assert!(mark(&pulse, "railway", "station"));
+    assert!(mark(&pulse, "ferry_terminal", "ferry_terminal"));
+    assert!(!mark(&pulse, "entrance", "subway_entrance"));
+    assert!(!mark(&pulse, "railway", "subway_entrance"));
+    assert!(!mark(&pulse, "bus", "bus_station"));
+    assert!(!mark(&default_style(), "railway", "station"));
+}
