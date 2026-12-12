@@ -79,7 +79,9 @@ fn treeVertex(in: TreeVertexIn) -> TreeVertexOut {
     let taper = mix(1.0, 1.24 - 0.76 * top, shape.y);
     let span = select(shape.x * taper, 1.0, trunkPart);
     let stretch = vec3f(span, span * (0.91 + tint * 0.16), 1.0 + 0.19 * shape.y);
-    let local = in.position * stretch * scale;
+    // Offset the crown within its footprint. The trunk stays planted at the instance origin.
+    let drift = select(0.072 * top * (tint - 0.5), 0.0, trunkPart);
+    let local = (in.position * stretch + vec3f(drift, -0.42 * drift, 0.0)) * scale;
     let placed = vec3f(treeTurned(local.xy, sinTurn, cosTurn) + in.instancePosition, local.z);
     var worldPosition = treeTile.modelMatrix * vec4f(placed, 1.0);
     worldPosition.z += treeGround(in.instancePosition);
@@ -97,7 +99,9 @@ fn treeVertex(in: TreeVertexIn) -> TreeVertexOut {
     let light = saturate(0.06 + top * 0.9 + (tint - 0.5) * 0.47 - shape.y * 0.17);
     let crown = mix(treeFrame.crownShadeColor.rgb, treeFrame.crownColor.rgb, light);
     let trunk = treeFrame.trunkColor.rgb * (0.85 + 0.2 * in.shading.x);
-    let color = select(crown, trunk, trunkPart);
+    let sunlit = saturate(dot(out.worldNormal, treeFrame.lightDirection.xyz));
+    let blades = crown * mix(vec3f(0.94, 0.98, 1.01), vec3f(1.05, 1.02, 0.94), sunlit * top);
+    let color = select(blades, trunk, trunkPart);
     out.color = color * (0.89 + 0.21 * tint);
     return out;
 }

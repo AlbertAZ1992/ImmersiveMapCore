@@ -241,7 +241,7 @@ fn tileShadowMultiplier(in: VertexOut) -> vec3f {
 
 // Short broken glints in the tile's own frame. Integer frequencies join
 // across adjacent tiles. Fade the finer bands before they can shimmer.
-fn ecmShadeWater3D(rgb: vec3f, in: VertexOut, sunDir: vec3f) -> vec3f {
+fn ecmShadeWater3D(rgb: vec3f, in: VertexOut, sunDir: vec3f, pixel: vec2f) -> vec3f {
     let toEye = camera.eye - in.worldPos;
     let distance = max(length(toEye), 1e-6);
     let view = toEye / distance;
@@ -252,15 +252,22 @@ fn ecmShadeWater3D(rgb: vec3f, in: VertexOut, sunDir: vec3f) -> vec3f {
     let sky = mix(groundFog.colorAndDensity.rgb, groundFog.skyColorAndGradient.rgb, 0.45);
     let deep = rgb * vec3f(0.962, 0.986, 1.0);
     let body = mix(deep, sky, fresnel * 0.49);
-    let strength = 1.0 - smoothstep(800.0, 3200.0, metres);
+    let distanceFade = 1.0 - smoothstep(800.0, 3200.0, metres);
+    let footprint = max(pixel.x * 43.0, pixel.y * 172.0);
+    let strength = distanceFade * (1.0 - smoothstep(0.22, 0.74, footprint));
     var shine = 0.0;
     if (strength > 0.0) {
         let p = in.tileUV;
-        let variation = ecmPigmentNoise(p, 14) - 0.5;
-        let bands = vec2f(p.x * 2.0, p.y * 5.0 + variation * 0.07);
-        let ripples = ecmPigmentNoise(bands, 57);
-        let sun = pow(saturate(dot(reflect(-view, vec3f(0, 0, 1)), normalize(sunDir))), 5.0);
-        shine = (smoothstep(0.68, 0.96, ripples) - 0.08) * strength * (0.034 + sun * 0.052);
+        // Break up regular stippling with two crosscurrents, both periodic at tile edges.
+        let variation = ecmPigmentNoise(p, 9) - 0.5;
+        let sweep = vec2f(p.x, 3.0 * p.y + variation * 0.092);
+        let broad = ecmPigmentNoise(sweep, 23) - 0.5;
+        let crest = vec2f(p.x, 4.0 * p.y - p.x + 0.048 * broad);
+        let ripples = ecmPigmentNoise(crest, 43) - 0.5;
+        let sun = saturate(dot(reflect(-view, vec3f(0, 0, 1)), normalize(sunDir)));
+        let wave = 0.62 * broad + 0.38 * ripples;
+        let glint = smoothstep(0.08, 0.45, wave);
+        shine = (0.046 * wave + 0.068 * pow(sun, 5.0) * glint) * strength;
     }
     let tint = mix(sky, vec3f(1.0, 0.98, 0.89), 0.45);
     let light = smoothstep(0.025, 0.48, rgb.g) * 0.82 + 0.18;
@@ -269,6 +276,7 @@ fn ecmShadeWater3D(rgb: vec3f, in: VertexOut, sunDir: vec3f) -> vec3f {
 
 @fragment
 fn tileFragment(in: VertexOut) -> @location(0) vec4f {
+    let waterPixel = fwidth(in.tileUV);
     var color = tileFragmentColor(in);
     let isWater = !kTileLineFields && ecmIsWaterAlpha(color.a);
     if (!kTileLineFields) {
@@ -289,7 +297,7 @@ fn tileFragment(in: VertexOut) -> @location(0) vec4f {
         if (kTileGroundRelief && dot(relief.hillshadeLight.xyz, relief.hillshadeLight.xyz) > 0.01) {
             sunDir = relief.hillshadeLight.xyz;
         }
-        rgb = ecmShadeWater3D(rgb, in, sunDir);
+        rgb = ecmShadeWater3D(rgb, in, sunDir, waterPixel);
     }
     let shaded = rgb * tileShadowMultiplier(in);
     return vec4f(applyGroundFog(shaded, in.worldPos, groundFog), color.a);

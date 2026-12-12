@@ -102,11 +102,14 @@ fn groundReliefHillshade(color: vec3f, textureUV: vec2f, worldPosition: vec3f) -
         return color;
     }
     let texel = 1.0 / vec2f(textureDimensions(reliefShadingHeights));
-    let east = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV + vec2f(texel.x, 0.0), 0.0).r
-        - textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV - vec2f(texel.x, 0.0), 0.0).r;
-    // The texture's rows run south.
-    let north = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV - vec2f(0.0, texel.y), 0.0).r
-        - textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV + vec2f(0.0, texel.y), 0.0).r;
+    let dx = vec2f(texel.x, 0.0);
+    let dy = vec2f(0.0, texel.y);
+    let e = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV + dx, 0.0).r;
+    let w = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV - dx, 0.0).r;
+    let n = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV - dy, 0.0).r;
+    let s = textureSampleLevel(reliefShadingHeights, reliefSampler, textureUV + dy, 0.0).r;
+    let east = e - w;
+    let north = n - s;
     let span = 2.0 * texel * max(relief.frame.z, 1e-3);
     let normal = normalize(vec3f(-east / span.x, -north / span.y, 1.0));
     let light = relief.hillshadeLight.xyz;
@@ -124,7 +127,15 @@ fn groundReliefHillshade(color: vec3f, textureUV: vec2f, worldPosition: vec3f) -
     let alpine = smoothstep(1300.0, 3400.0, height) * slope;
     let share = saturate(abs(lit) * amount * contrast * (1.0 + alpine)) * tint.a;
     let cool = select(0.0, alpine * 0.62, lit < 0.0);
-    return mix(color, tint.rgb, share * (1.0 + cool));
+    let shaded = mix(color, tint.rgb, saturate(share * (1.0 + cool)));
+    // Signed curvature separates spurs and gullies even when both face the sun.
+    // Reuse the normal samples and keep flat ground and terrain seams neutral.
+    let bend = (4.0 * height - (e + w + n + s)) / max(span.x + span.y, 1.0);
+    let edge = min(textureUV, 1.0 - textureUV) / texel;
+    let interior = smoothstep(1.0, 3.0, min(edge.x, edge.y));
+    let shape = clamp(bend * 3.0, -1.0, 1.0) * slope * interior * amount;
+    let ridge = select(relief.hillshadeShadowColor, relief.hillshadeHighlightColor, shape > 0.0);
+    return mix(shaded, ridge.rgb, abs(shape) * ridge.a * (0.28 + 0.23 * alpine));
 }
 
 // A colour of the ground darkened by how much the terrain around the point

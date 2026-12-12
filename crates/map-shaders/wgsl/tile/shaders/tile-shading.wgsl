@@ -317,8 +317,12 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
         pigment = vec3f(89, 169, 196) / 255.0;
         paper = vec3f(252, 247, 236) / 255.0;
     }
+    // Dusk and night supply a graded palette. Keep the paper texture in its tonal range.
+    let ambient = smoothstep(0.09, 0.62, color.g);
+    pigment = mix(color.rgb * vec3f(0.7, 0.83, 0.91), pigment, ambient);
+    paper = mix(color.rgb * 1.28, paper, ambient);
     let painted = mix(color.rgb, pigment, deposit);
-    let lifted = mix(painted, paper, lift) + vec3f((fiber - 0.5) * (3.0 / 255.0));
+    let lifted = mix(painted, paper, lift) + vec3f((fiber - 0.5) * (3.0 / 255.0) * ambient);
     let opacity = select(0.92, 0.94, mode == 3);
     return vec4f(saturate(mix(color.rgb, lifted, select(opacity, 0.72, mode == 2))), 1.0);
 }

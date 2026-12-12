@@ -155,9 +155,49 @@ struct FacadeSample {
     view: vec3f,
 }
 
+// Keep short, single-storey volumes legible without inventing extra floors.
+// Bays fade before they become subpixel. A continuous fascia survives longer.
+fn streetFront(f: FacadeSample, base: vec3f) -> vec3f {
+    let axis = vec2f(-f.normal.y, f.normal.x);
+    let u = dot(f.local.xy, axis);
+    let shop = f.seed < 0.32;
+    let workshop = f.seed > 0.81;
+    let span = select(select(3.7, 4.6, shop), 6.2, workshop);
+    let pixel = vec2f(dot(abs(axis), f.pixel.xy), f.pixel.z);
+    let top = max(1.0, f.top);
+    let aa = clamp(0.55 * pixel / vec2f(span, top), vec2f(0.02), vec2f(0.48));
+    let visible = (1.0 - smoothstep(0.12, 0.38, max(aa.x, aa.y))) * smoothstep(2.0, 3.4, top);
+    let bay = u / span + f.seed;
+    let x = fract(bay);
+    let z = f.local.z / top;
+    let seed = facadeRandom(vec2f(floor(bay), 1.0), f.seed);
+    let entrance = seed > 0.83 && !workshop;
+    let bottom = select(select(0.27, 0.11, shop), 0.02, entrance);
+    let sill = select(bottom, 0.54, workshop);
+    let paneX = facadeBand(x, 0.5, select(0.29, 0.427, shop || workshop), aa.x);
+    let paneY = facadeBand(z, (0.745 + sill) * 0.5, (0.745 - sill) * 0.5, aa.y);
+    let seam = facadeBand(x, 0.5, 0.023, aa.x) * select(0.34, 0.0, entrance);
+    let panes = paneX * paneY * (1.0 - seam);
+    let eave = facadeBand(z, 0.81, 0.045, aa.y);
+    let plinth = 1.0 - smoothstep(0.0, 0.21, z);
+    let wall = base * (1.0 - 0.17 * plinth - 0.115 * eave);
+    let daylight = mix(vec3f(0.36, 0.46, 0.53), vec3f(0.61, 0.73, 0.78), seed);
+    var pane = mix(wall, daylight, select(0.56, 0.72, shop));
+    if (f.mode > 1.5) {
+        let lit = smoothstep(select(0.68, 0.38, shop), 0.93, seed);
+        let warm = mix(vec3f(0.99, 0.69, 0.36), vec3f(1.0, 0.9, 0.68), f.seed);
+        pane = mix(wall * 0.74, warm, lit * select(0.51, 0.18, workshop));
+    }
+    return mix(base, mix(wall, pane, panes), visible);
+}
+
 // Place horizontal courses between a ground-floor shopfront and a parapet.
 // The coordinate frame belongs to the building, so panning never scrolls the windows.
 fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
+    if (f.top <= 6.4) {
+        if (f.normal.z > 0.38) { return base; }
+        return streetFront(f, base);
+    }
     let u = dot(f.local.xy, vec2f(-f.normal.y, f.normal.x));
     let finish = fract(f.seed * 11.3);
     let porcelain = finish < 0.31;
@@ -200,7 +240,7 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     let floorSeed = facadeRandom(vec2f(0.0, tile.y), f.seed);
     let variation = facadeRandom(tile, f.seed);
     let roof = smoothstep(0.36, 0.93, f.normal.z);
-    let detail = smoothstep(5.0, 11.0, top);
+    let detail = smoothstep(3.0, 8.0, top);
     let glassRatio = mix(0.33, 0.9, tall) * mix(0.54, 1.0, tower);
     if (night || dusk) {
         // Occupied rooms span several bays. Floors share a little ambient light
