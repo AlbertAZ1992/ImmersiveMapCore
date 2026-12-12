@@ -105,6 +105,26 @@ struct VertexOut {
     @location(9) tileUV: vec2f,
 }
 
+// Project a screen offset back onto the map plane. Keeping each corner's
+// actual depth avoids clipping half of a station disk at a tilted camera.
+fn stationCorner(model: mat4x4f, anchor: vec2f, offsetPx: vec2f) -> vec2f {
+    let clip = camera.matrix * model;
+    let centre = clip * vec4f(anchor, 0.0, 1.0);
+    if (centre.w <= kFlatCameraNearPlane) {
+        return anchor;
+    }
+    let delta = offsetPx * 2.0 / max(overviewFade.viewportSizePx, vec2f(1.0));
+    let ndc = centre.xy / centre.w + delta;
+    let x = clip[0].xy - ndc * clip[0].w;
+    let y = clip[1].xy - ndc * clip[1].w;
+    let det = x.x * y.y - y.x * x.y;
+    if (abs(det) <= 1e-7 * length(x) * length(y)) {
+        return anchor;
+    }
+    let inverse = mat2x2f(y.y, -x.y, -y.x, x.x) * (1.0 / det);
+    return anchor + inverse * (delta * centre.w);
+}
+
 @vertex
 fn tileVertex(in: VertexIn, @builtin(instance_index) drawIndex: u32) -> VertexOut {
     let draw = draws[drawIndex];
@@ -117,10 +137,16 @@ fn tileVertex(in: VertexIn, @builtin(instance_index) drawIndex: u32) -> VertexOu
         // carries the direction to extrude along, by the style's width
         // resolved in pixels right here.
         var normal = in.normal;
-        if (dot(normal, normal) > 0.25) {
+        let lineStyle = lineStyles[in.styleIndex];
+        if (lineStyle.worldLockZoom == -1.0) {
+            // Pulse stores quad corners in the two signed normal components.
+            deferredEdgePx = tileLineEdgePixels(lineStyle, 1.0, overviewFade.pixelsPerPoint,
+                                                overviewFade.cameraZoom);
+            widthAxis = normal * (deferredEdgePx + 1.0);
+            localPosition = stationCorner(model, in.position, widthAxis);
+        } else if (dot(normal, normal) > 0.25) {
             normal = normalize(normal);
             widthAxis = normal;
-            let lineStyle = lineStyles[in.styleIndex];
             let clipCentre = camera.matrix * (model * vec4f(localPosition, 0.0, 1.0));
             let clipAlong = camera.matrix * (model * vec4f(normal, 0.0, 0.0));
             let w0 = max(clipCentre.w, kFlatCameraNearPlane);
@@ -223,8 +249,18 @@ fn tileFragmentColor(in: VertexOut) -> vec4f {
     let draw = draws[in.drawIndex];
     if (kTileLineFields) {
         let edgePx = tileFragmentDeferredEdgePx(in);
-        return tileLineFragmentColor(styles[in.styleIndex], styleZoomFades[in.styleIndex], lineStyles[in.styleIndex],
-                                     in.lineDistance, in.lineParameterRaw, overviewFade, draw.dashUnitsPerPoint, edgePx);
+        let s = lineStyles[in.styleIndex];
+        let zoom = overviewFade.cameraZoom;
+        let fade = styleZoomFades[in.styleIndex];
+        let color = tileLineFragmentColor(styles[in.styleIndex], fade, s, in.lineDistance,
+            in.lineParameterRaw, overviewFade, draw.dashUnitsPerPoint, edgePx);
+        if (s.worldLockZoom == -1.0) {
+            let coverage = smoothstep(-0.5, 0.5, in.deferredEdgePx - length(in.widthAxis));
+            let ink = styles[in.styleIndex].color;
+            let alpha = tileStyleFade(fade, zoom) * tilePointWidthRampAlpha(s, zoom);
+            return vec4f(ink.rgb, ink.a * alpha * coverage);
+        }
+        return color;
     }
     return in.color;
 }

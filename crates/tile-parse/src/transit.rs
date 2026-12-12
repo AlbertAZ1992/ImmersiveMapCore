@@ -1,18 +1,19 @@
-//! Screen-sized Pulse station marks using the same antialiased, point-locked
-//! round caps as roads. No font, text placement or external POI feed required.
+//! Pulse station marks use a screen-facing quad anchored at the mapped point.
 use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
 use map_style::style::{
     FillStyle, LineGeometryStyle, LinePass, LinePlacement, WidthRamp, ZoomFade,
 };
 use mvt::geometry::Point;
 
-use crate::coordinate_space::TILE_EXTENT;
+use crate::coordinate_space::render_point;
 use crate::geom::V2;
-use crate::parse_line::{LineOptions, ParseLine};
+use crate::parsed_polygon::ParsedPolygon;
 use crate::unification::{BakedStyle, ReadingStageResult};
 
 fn pass(key: u8, color: [f32; 4], first: f32, last: f32) -> LinePass {
     LinePass {
+        // Negative world lock reserves a screen-space disk in the flat tile shader.
+        point_width_world_lock_zoom: -1.0,
         line_width_points: last,
         point_width_ramp: Some(WidthRamp {
             start_width_points: first,
@@ -21,7 +22,7 @@ fn pass(key: u8, color: [f32; 4], first: f32, last: f32) -> LinePass {
             start_alpha: 0.85 / 0.95,
         }),
         zoom_fade: ZoomFade::fade_in(8.25, 8.35),
-        ..LinePass::new(key, color, LineGeometryStyle::rounded(160.0, true, true))
+        ..LinePass::new(key, color, LineGeometryStyle::new(1.0))
     }
 }
 
@@ -41,27 +42,26 @@ pub fn append_stops(
     for stroke in [outline, dot] {
         result.register_style(BakedStyle::from_pass(&stroke), stroke.key, placement);
     }
-    let options = LineOptions {
-        start_cap_round: true,
-        end_cap_round: true,
-        ..LineOptions::new(dot.line_geometry.line_width, TILE_EXTENT)
-    };
-    let parser = ParseLine::new();
     for point in points {
-        let center = V2::new(point.x as f32, point.y as f32);
-        // A sub-unit centreline lets the existing cap mesh form a disk. Clip
-        // to the tile so buffered points do not overpaint the neighbouring tile.
-        let dx = V2::new(0.015625, 0.0);
-        if let Some(mark) = parser.parse(&[center - dx, center + dx], &options) {
-            result.append_ground(mark.clone(), outline.key, placement);
-            result.append_ground(mark, dot.key, placement);
-        }
+        let anchor = render_point(V2::new(point.x as f32, point.y as f32));
+        let mark = ParsedPolygon {
+            vertices: vec![anchor; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            line_normals: vec![[-127, -127], [127, -127], [127, 127], [-127, 127]],
+            line_distances: vec![0; 4],
+            line_parameters: vec![i16::MAX; 4],
+            ..ParsedPolygon::default()
+        };
+        result.append_ground(mark.clone(), outline.key, placement);
+        result.append_ground(mark, dot.key, placement);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FillStyle, Point, ReadingStageResult, Style, append_stops};
+    use crate::ground_subdivider;
+
+    use super::{FillStyle, Point, ReadingStageResult, Style, V2, append_stops};
 
     #[test]
     fn station_has_a_paper_rim_and_foreground_without_any_labels() {
@@ -72,7 +72,11 @@ mod tests {
         assert_eq!(result.bridge_styles.len(), 2);
         for key in [fill.key - 1, fill.key] {
             let geometry = &result.bridge_polygon_by_style[&key][0];
-            assert!(geometry.indices.len() >= 24);
+            assert_eq!(geometry.indices.len(), 6);
+            assert_eq!(geometry.vertices, vec![V2::new(1234.0, 3096.0); 4]);
+            assert_eq!(geometry.line_normals.len(), 4);
+            assert_eq!(&ground_subdivider::subdivide(geometry, 128), geometry);
+            assert_eq!(result.bridge_styles[&key].line.world_lock_zoom, -1.0);
             assert_eq!(geometry.vertices.len(), geometry.line_distances.len());
         }
     }

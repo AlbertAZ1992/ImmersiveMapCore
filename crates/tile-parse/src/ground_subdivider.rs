@@ -73,7 +73,9 @@ fn key_bits(v: f32) -> u32 {
 }
 
 pub fn subdivide(polygon: &ParsedPolygon, step: i32) -> ParsedPolygon {
-    if step <= 0 || polygon.indices.len() < 3 {
+    // The GPU expands deferred vertices after projection. At the tile stage
+    // a complete station quad still shares one anchor and has zero area.
+    if step <= 0 || polygon.indices.len() < 3 || !polygon.line_normals.is_empty() {
         return polygon.clone();
     }
     let has_attributes = polygon.is_line_ribbon();
