@@ -32,6 +32,20 @@ pub struct GestureSettings {
     pub rotation_gesture_sensitivity: f64,
 }
 
+/// Where the glyphs of the map's text come from: the style file's
+/// `labels.glyphs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelGlyphs {
+    /// The system's fonts, every script the system has a font for. A host
+    /// that brings no fonts (`TileSettings::system_fonts`) draws the baked
+    /// glyphs in their place.
+    System,
+    /// The two atlases the host ships, Latin and Cyrillic, the same on
+    /// every system.
+    Baked,
+}
+
 /// Everything the renderer draws by, as one style file states it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapSettings {
@@ -48,6 +62,9 @@ pub struct MapSettings {
     pub labels: LabelSettings,
     /// How the labels place, fade and reach (`labels.base`, `labels.road`).
     pub label_base: LabelBaseSettings,
+    /// Where the text's glyphs come from (`labels.glyphs`). Read when the
+    /// engine is made: a file that asks for other glyphs needs a new one.
+    pub label_glyphs: LabelGlyphs,
     /// Where the vector tiles come from (`tiles.network`).
     pub tile_source: TileArchiveLocation,
     /// The deepest zoom of the tileset (`tiles.coverage.maximumZoomLevel`,
@@ -232,6 +249,7 @@ struct LabelsRepr {
     /// Null for the language of the person using the map.
     language: Option<LanguageRepr>,
     fallback_policy: LabelFallbackPolicy,
+    glyphs: LabelGlyphs,
     base: LabelBaseRepr,
     road: LabelRoadRepr,
 }
@@ -314,6 +332,7 @@ impl MapSettings {
                 max_glyph_turn_radians: labels.road.max_glyph_turn_radians,
                 road_names: true,
             },
+            label_glyphs: labels.glyphs,
             tile_source,
             maximum_zoom_level: repr.tiles.coverage.maximum_zoom_level.unwrap_or(i32::from(network.tile_url_maximum_zoom)),
             overview: OverviewSettings { is_enabled: repr.tiles.overview.is_enabled, credit_maximum_zoom: repr.tiles.overview.credit_maximum_zoom },
@@ -350,6 +369,7 @@ mod tests {
         let day = MapSettings::day("ru-RU");
         assert_eq!(day.labels.language, LabelLanguage::new("ru-RU"));
         assert!(day.camera.bounds.is_none());
+        assert_eq!(day.label_glyphs, LabelGlyphs::System);
         assert!(matches!(day.tile_source, TileArchiveLocation::Addresses { .. }));
         let night = MapSettings::night("en");
         assert_ne!(night.style, MapSettings::day("en").style);

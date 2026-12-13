@@ -56,7 +56,7 @@ use crate::scene::{ExtrusionSettings, SceneLightSettings, TreeSettings};
 use crate::globe::{self, GlobeFrameConstants, GlobeLight, GlobeLightSettings};
 use map_camera::SurfaceMode;
 use tile_parse::unification::RUN_SPHERE_VEILED;
-use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, label_runs, road_layer_pass, style_fade_progress};
+use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, road_layer_pass, style_fade_progress};
 use crate::labels::system_glyphs::{GlyphLease, SystemGlyphAtlas};
 use super::loader::{LabelSettings, Outcome, ParseSettings, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
@@ -258,8 +258,9 @@ pub struct TileStats {
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
     pub landed: usize,
     pub slowest_load: f64,
-    /// The pictures of the system's glyphs drawn into their atlas in this
-    /// frame, and the seconds the landed tiles' glyphs took, drawing included.
+    /// The pictures of the system's glyphs drawn into their atlas for the
+    /// tiles that landed in this frame, and the seconds those tiles'
+    /// glyphs took on the loader's threads, drawing included.
     pub glyphs_drawn: usize,
     pub glyph_seconds: f64,
     /// Tiles wanted or on their way.
@@ -271,7 +272,6 @@ pub struct FlatTilesSubsystem {
     /// Where the frame's label sources go for the labels, when the map draws them.
     label_sources: Option<SharedLabelSources>,
     /// The atlas of the system's glyphs, when the text is set with the host's fonts.
-    system_glyphs: Option<SystemGlyphAtlas>,
     pipelines: FlatTilePipelines,
     loader: TileLoader,
     resident: HashMap<TileKey, Resident>,
@@ -466,9 +466,10 @@ impl FlatTilesSubsystem {
     }
 
     /// Has the glyphs of the tiles' names drawn into the system's atlas
-    /// before each tile is uploaded: the loader sets the text with its fonts.
+    /// by the loader's threads, before each tile lands: the loader sets the
+    /// text with its fonts.
     pub fn use_system_glyphs(&mut self, atlas: SystemGlyphAtlas) {
-        self.system_glyphs = Some(atlas);
+        self.loader.use_system_glyphs(atlas);
     }
 
     /// The world's frame bindings, its layout and its group: the camera,
@@ -591,7 +592,6 @@ impl FlatTilesSubsystem {
         let mut subsystem = FlatTilesSubsystem {
             device: device.clone(),
             label_sources: None,
-            system_glyphs: None,
             pipelines,
             loader,
             resident: HashMap::new(),
@@ -776,16 +776,10 @@ impl FlatTilesSubsystem {
             }
             match landed.outcome {
                 Outcome::Ready(mut prepared) => {
-                    // The names' glyphs held and drawn, and their vertices moved to them, before the upload.
-                    let glyphs = self.system_glyphs.as_ref().and_then(|atlas| {
-                        let started = std::time::Instant::now();
-                        let runs = label_runs(&prepared.meta).ok()?;
-                        let before = atlas.glyph_count();
-                        let lease = atlas.place(&mut prepared.arena, &runs);
-                        self.stats.glyphs_drawn += atlas.glyph_count().saturating_sub(before);
-                        self.stats.glyph_seconds += started.elapsed().as_secs_f64();
-                        Some(lease)
-                    });
+                    // The names' glyphs were held and drawn by the loader's thread, their vertices moved to them.
+                    let glyphs = prepared.glyphs.take();
+                    self.stats.glyphs_drawn += prepared.glyphs_drawn;
+                    self.stats.glyph_seconds += prepared.glyph_seconds;
                     match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &self.building_pipelines.styles_layout, &prepared.arena, prepared.meta) {
                         Ok(gpu) => {
                             self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale, _glyphs: glyphs });

@@ -54,7 +54,7 @@ use crate::labels::system_glyphs::{GlyphChoice, SystemFonts, SystemGlyphAtlas};
 use crate::labels::screen::{ScreenLabelSubsystem, SharedLabelSources};
 use crate::labels::surface::SurfaceLabelSubsystem;
 use crate::scene::{SceneSettings, frame_clear_color};
-use crate::settings::{GestureSettings, MapSettings};
+use crate::settings::{GestureSettings, LabelGlyphs, MapSettings};
 use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
 use map_style::style::{Attribution, AttributionCredit};
@@ -109,7 +109,7 @@ pub struct OverviewSettings {
 /// What the host brings to the map's tiles, beside the settings of the
 /// style file (`MapSettings`): a folder for the cache of fetched tiles and
 /// the assets it ships. Where the tiles come from is the file's.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct TileSettings {
     pub cache_dir: Option<std::path::PathBuf>,
     /// The loader's threads, `None` for the device's default.
@@ -126,10 +126,11 @@ pub struct TileSettings {
     /// labels: with them the tiles lay their labels out and the map draws
     /// the names and the POIs over itself.
     pub label_images: Option<LabelImages>,
-    /// Where the glyphs of the labels' text come from: the baked atlases of
-    /// `label_images`, or the host's fonts, every script the system has a
-    /// font for. The POI sprites come from `label_images` either way.
-    pub glyphs: GlyphChoice,
+    /// The host's fonts, which draw the labels' text in every script the
+    /// system has a font for when the style file asks for the system's
+    /// glyphs (`MapSettings::label_glyphs`). `None` for a host with none:
+    /// the text is then drawn from the baked atlases of `label_images`.
+    pub system_fonts: Option<std::sync::Arc<dyn SystemFonts>>,
     /// The tile source's credit, which the badge shows with the overview's
     /// (`MapEngine::attribution`).
     pub attribution: Attribution,
@@ -144,7 +145,7 @@ impl std::fmt::Debug for TileSettings {
             .field("overview_archive", &self.overview_archive.as_ref().map(|bytes| format!("{} bytes", bytes.len())))
             .field("tree_model", &self.tree_model.as_ref().map(|bytes| format!("{} bytes", bytes.len())))
             .field("label_images", &self.label_images)
-            .field("glyphs", &self.glyphs)
+            .field("system_fonts", &self.system_fonts.as_ref().map(|fonts| fonts.identity()))
             .field("attribution", &self.attribution)
             .finish()
     }
@@ -155,7 +156,7 @@ impl TileSettings {
     /// yet: no overview, no trees, no labels. The credit is the hosted
     /// tiles'.
     pub fn new(cache_dir: Option<std::path::PathBuf>) -> TileSettings {
-        TileSettings { cache_dir, loader_threads: None, overview_archive: None, tree_model: None, label_images: None, glyphs: GlyphChoice::Baked, attribution: hosted_attribution() }
+        TileSettings { cache_dir, loader_threads: None, overview_archive: None, tree_model: None, label_images: None, system_fonts: None, attribution: hosted_attribution() }
     }
 
     /// The same tiles with the overview the host ships laid in.
@@ -176,13 +177,22 @@ impl TileSettings {
         self
     }
 
-    /// The same tiles with their labels' text set and drawn with the host's
-    /// fonts, in every script the system has a font for, rather than from
-    /// the baked atlases. The labels still need their images
-    /// (`with_labels`), for the POI sprites.
-    pub fn with_system_glyphs(mut self, fonts: std::sync::Arc<dyn SystemFonts>) -> TileSettings {
-        self.glyphs = GlyphChoice::System(fonts);
+    /// The same tiles with the host's fonts, which set and draw the
+    /// labels' text in every script the system has a font for when the
+    /// style file asks for the system's glyphs. The labels still need
+    /// their images (`with_labels`), for the POI sprites.
+    pub fn with_system_fonts(mut self, fonts: std::sync::Arc<dyn SystemFonts>) -> TileSettings {
+        self.system_fonts = Some(fonts);
         self
+    }
+
+    /// Where the text's glyphs come from: the system's when the style file
+    /// asks for them and the host brings its fonts, else the baked ones.
+    pub fn glyph_choice(&self, settings: &MapSettings) -> GlyphChoice {
+        match (settings.label_glyphs, &self.system_fonts) {
+            (LabelGlyphs::System, Some(fonts)) => GlyphChoice::System(fonts.clone()),
+            _ => GlyphChoice::Baked,
+        }
     }
 
     /// Whether the overview is laid into the tiles: shipped and enabled.
@@ -308,6 +318,8 @@ pub struct MapEngine {
     /// The camera's settings, as the style file states them.
     camera_settings: CameraSettings,
     gestures: GestureSettings,
+    /// Whether the text is drawn with the host's fonts, as the engine was made.
+    draws_system_glyphs: bool,
     /// The drawable's size in device pixels.
     width: u32,
     height: u32,
@@ -400,8 +412,9 @@ impl MapEngine {
     fn new(gpu: GpuContext, target: Target, format: wgpu::TextureFormat, (width, height): (u32, u32), pixels_per_point: f64, tiles: &TileSettings, settings: &MapSettings) -> MapEngine {
         let formats = FrameFormats { color: format, world_depth_stencil: gpu.capabilities.depth_stencil_format(), overlay_depth: wgpu::TextureFormat::Depth32Float };
         let tile_grid = TileGridSubsystem::new(&gpu.device, formats);
-        // The atlas of the system's glyphs, when the host brings its fonts and there are labels.
-        let system_glyphs = match (&tiles.glyphs, &tiles.label_images) {
+        // The atlas of the system's glyphs, when the file asks for them, the host brings its fonts and there are labels.
+        let draws_system_glyphs = matches!(tiles.glyph_choice(settings), GlyphChoice::System(_));
+        let system_glyphs = match (&tiles.glyph_choice(settings), &tiles.label_images) {
             (GlyphChoice::System(fonts), Some(_)) => Some(SystemGlyphAtlas::new(&gpu.device, &gpu.queue, fonts.clone())),
             _ => None,
         };
@@ -437,7 +450,7 @@ impl MapEngine {
         let mut camera = CameraStateController::new(settings.camera);
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, surface_labels, style: settings.style.clone(), palette: crate::tiles::subsystem::style_palette(&settings.style), tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(settings), camera_settings: settings.camera, gestures: settings.gestures, width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&settings.camera)), attribution: tiles.resolved_attribution(&settings.overview) }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, surface_labels, style: settings.style.clone(), palette: crate::tiles::subsystem::style_palette(&settings.style), tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(settings), camera_settings: settings.camera, gestures: settings.gestures, draws_system_glyphs, width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&settings.camera)), attribution: tiles.resolved_attribution(&settings.overview) }
     }
 
     /// Whether the map has its labels: the host shipped their images and
@@ -489,12 +502,30 @@ impl MapEngine {
         self.starfield.draws_encoded()
     }
 
+    /// Whether a running engine takes `settings` (`set_settings`): not when
+    /// the file asks for other glyphs than the engine was made with, which
+    /// needs a new engine, made with `tiles` again.
+    pub fn takes(&self, tiles: &TileSettings, settings: &MapSettings) -> bool {
+        matches!(tiles.glyph_choice(settings), GlyphChoice::System(_)) == self.draws_system_glyphs
+    }
+
+    /// The camera's place: the latitude and longitude it looks at, degrees,
+    /// its zoom, and its bearing and pitch, radians. What a host hands to
+    /// `set_camera_position` of the engine it makes in this one's place.
+    pub fn camera_position(&self) -> [f64; 5] {
+        let state = self.camera.camera_state();
+        let (latitude, longitude) = self.camera.lat_lon_degrees();
+        [latitude, longitude, state.zoom, state.bearing, state.pitch]
+    }
+
     /// Draws the map by another style file from now on: the night in place
     /// of the day, or a file of the host's own. Everything the file states
-    /// is taken, but where the tiles come from and whether the overview is
-    /// laid in, which the engine reads when it is made. The tiles on screen
-    /// stay until the ones in the new style land, so the map never stands
-    /// blank, and the host draws frames while `is_loading` says so.
+    /// is taken, but what the engine reads when it is made: where the tiles
+    /// come from, whether the overview is laid in, and where the text's
+    /// glyphs come from (`takes` says whether those are the engine's). The
+    /// tiles on screen stay until the ones in the new style land, so the
+    /// map never stands blank, and the host draws frames while `is_loading`
+    /// says so.
     pub fn set_settings(&mut self, settings: &MapSettings) {
         self.set_map_style(settings.style.clone());
         self.set_scene_settings(settings.scene.clone());

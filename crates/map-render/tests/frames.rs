@@ -646,8 +646,8 @@ fn the_air_wraps_the_globe_and_lies_over_the_tilted_plane() {
 /// The label images as a host ships them, from the core's assets.
 fn label_images() -> map_render::labels::atlases::LabelImages {
     map_render::labels::atlases::LabelImages {
-        text_atlas: std::sync::Arc::from(map_assets::TEXT_ATLAS.bytes),
-        thin_text_atlas: std::sync::Arc::from(map_assets::THIN_TEXT_ATLAS.bytes),
+        text_atlas: Some(std::sync::Arc::from(map_assets::TEXT_ATLAS.bytes)),
+        thin_text_atlas: Some(std::sync::Arc::from(map_assets::THIN_TEXT_ATLAS.bytes)),
         poi_sprites: std::sync::Arc::from(map_assets::POI_SPRITES.bytes),
     }
 }
@@ -749,7 +749,7 @@ fn the_names_stand_on_the_globe_and_through_the_unroll() {
 #[test]
 fn images_that_do_not_decode_leave_the_map_without_labels() {
     let junk: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"not an image"[..]);
-    let images = map_render::labels::atlases::LabelImages { text_atlas: junk.clone(), ..label_images() };
+    let images = map_render::labels::atlases::LabelImages { text_atlas: Some(junk.clone()), ..label_images() };
     let Some(mut engine) = engine_with(&tile_settings().with_labels(images)) else { return };
     assert!(!engine.has_labels());
     validated_frame(&mut engine);
@@ -875,6 +875,20 @@ impl map_render::SystemFonts for BoxFonts {
     }
 }
 
+/// Where the glyphs come from is the style file's word: the host's fonts
+/// are used when the file asks for the system's glyphs, and only then.
+#[test]
+fn the_style_file_says_where_the_glyphs_come_from() {
+    use map_render::{GlyphChoice, LabelGlyphs};
+    let fonts = std::sync::Arc::new(BoxFonts::default());
+    let system = MapSettings { label_glyphs: LabelGlyphs::System, ..MapSettings::day("en") };
+    let baked = MapSettings { label_glyphs: LabelGlyphs::Baked, ..MapSettings::day("en") };
+    let with_fonts = tile_settings().with_system_fonts(fonts);
+    assert!(matches!(with_fonts.glyph_choice(&system), GlyphChoice::System(_)));
+    assert!(matches!(with_fonts.glyph_choice(&baked), GlyphChoice::Baked));
+    assert!(matches!(tile_settings().glyph_choice(&system), GlyphChoice::Baked), "a host without fonts draws the baked glyphs");
+}
+
 #[test]
 fn the_names_in_every_script_are_drawn_with_the_hosts_fonts() {
     if fixture_archive().is_none() {
@@ -882,7 +896,7 @@ fn the_names_in_every_script_are_drawn_with_the_hosts_fonts() {
         return;
     }
     let fonts = std::sync::Arc::new(BoxFonts::default());
-    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images()).with_system_glyphs(fonts.clone())) else { return };
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images()).with_system_fonts(fonts.clone())) else { return };
     assert!(engine.has_labels());
     starless(&mut engine);
     engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");

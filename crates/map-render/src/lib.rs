@@ -31,5 +31,5 @@ pub use engine::{EngineError, FrameStats, MapEngine, OVERVIEW_CREDIT, OverviewSe
 pub use map_style::support::{LabelFallbackPolicy, LabelLanguage};
 pub use globe::GlobeLightSettings;
 pub use labels::prepare::LabelBaseSettings;
-pub use settings::{GestureSettings, MapSettings, SettingsError};
+pub use settings::{GestureSettings, LabelGlyphs, MapSettings, SettingsError};
 pub use scene::{AtmosphereSettings, ExtrusionSettings, FogSettings, GroundFogSettings, SceneLightSettings, SceneSettings, SpaceSettings, StarfieldSettings, TreeSettings};
