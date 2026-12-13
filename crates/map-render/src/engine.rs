@@ -835,7 +835,7 @@ impl MapEngine {
         let palette = self.palette.resolve_frame(self.camera.planning_zoom());
         let base_colors = FrameBaseColors::resolve(&self.base_colors, self.camera.planning_zoom());
         let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, palette: &palette, base_colors, time_seconds, ground_fog, building_fog };
-        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(base_colors.map.map(f64::from))) };
+        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.camera.planning_zoom(), self.uncovered_color.unwrap_or(base_colors.map.map(f64::from))) };
         // Labels off, no label work at all: the tiles parsed again without them land in their time.
         let labels_enabled = self.flat_tiles.label_settings().is_enabled;
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles, &mut self.horizon];

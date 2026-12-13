@@ -534,7 +534,7 @@ pub struct OverviewRoadStyles {
 /// engine's tree model stood over the fills, each kind at its own spacing
 /// and height, `None` for a kind that grows none. When they draw is the
 /// settings'. Baked into the prepared tiles, so a change re-parses them.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeStyles {
     /// The trees of a wood or a forest (`landuse` forest and wood): a close
@@ -635,7 +635,7 @@ pub struct FeatureStyles {
 impl ProtomapsBasemapTheme {
     /// The colours of the trees (`TreeStyles::palette`).
     pub fn tree_palette(&self) -> TreePalette {
-        self.layers.trees.palette
+        self.layers.trees.palette.clone()
     }
 
     /// What no tile paints, from the same palette: the land where no tile

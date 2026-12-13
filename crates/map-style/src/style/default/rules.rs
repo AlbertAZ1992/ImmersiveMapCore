@@ -185,7 +185,7 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
 
     /// The theme's darkening where the terrain hides the sky.
     fn terrain_occlusion(&self) -> TerrainOcclusion {
-        self.theme.terrain_occlusion
+        self.theme.terrain_occlusion.clone()
     }
 
     /// The theme's colours of the trees.

@@ -29,7 +29,7 @@ use prost_reflect::{DynamicMessage, Value};
 pub const MAGIC: [u8; 4] = *b"IMST";
 
 /// The layout this crate reads and writes: `StyleFile.format_version`.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The looks the standard ships, each a style file like any other, with
 /// every setting in it: the files an engine ships and draws by when an app

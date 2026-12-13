@@ -1096,7 +1096,7 @@ impl FlatTilesSubsystem {
     }
 
     /// The trees' tile uniforms and their frame, once a frame.
-    fn write_trees(&mut self, queue: &wgpu::Queue) {
+    fn write_trees(&mut self, queue: &wgpu::Queue, zoom: f64) {
         let Some(model) = &self.tree_model else { return };
         if self.tree_draws.is_empty() {
             return;
@@ -1106,7 +1106,7 @@ impl FlatTilesSubsystem {
             (self.tree_tiles, self.tree_tiles_group) = tree_tiles(&self.device, &self.tree_pipelines.tile_layout, slots.next_power_of_two());
         }
         queue.write_buffer(&self.tree_tiles, 0, &self.tree_slots);
-        queue.write_buffer(&self.tree_frame_buffer, 0, &trees::tree_frame_bytes(self.light.direction, &self.tree_palette, &model.contents));
+        queue.write_buffer(&self.tree_frame_buffer, 0, &trees::tree_frame_bytes(self.light.direction, &self.tree_palette, zoom, &model.contents));
     }
 
     /// The trees into the world pass after the buildings: the model's level,
@@ -1515,7 +1515,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
         if !self.records.is_empty() {
             queue.write_buffer(&self.draws_buffer, 0, &self.records);
         }
-        self.write_trees(queue);
+        self.write_trees(queue, context.planning_zoom);
     }
 
     fn encode(&self, layer: RenderLayer, pass: &mut wgpu::RenderPass<'_>, _context: &FrameContext) {

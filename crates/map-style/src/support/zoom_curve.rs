@@ -180,6 +180,20 @@ impl<V: CurveValue> Curve<V> {
     }
 }
 
+impl ZoomCurve {
+    /// The value at a camera zoom, for a frame computed in doubles.
+    pub fn value_f64(&self, zoom: f64) -> f64 {
+        f64::from(self.value(zoom))
+    }
+}
+
+impl<const N: usize> Curve<[f32; N]> {
+    /// The colour at a camera zoom, for a frame computed in doubles.
+    pub fn value_f64(&self, zoom: f64) -> [f64; N] {
+        self.value(zoom).map(f64::from)
+    }
+}
+
 impl<V: CurveValue> From<V> for Curve<V> {
     fn from(value: V) -> Self {
         Curve::constant(value)

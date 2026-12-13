@@ -108,7 +108,7 @@ fn a_value_out_of_its_range_is_refused_with_its_path() {
     let problems = problems_of(day_with("scene.fog.skyColor", json!([0.2, -0.1, 3])));
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
-        problems[0].starts_with("scene.fog.skyColor.g: -0.1"),
+        problems[0].starts_with("scene.fog.skyColor[zoom 0].g: -0.1"),
         "{problems:?}"
     );
     let problems = problems_of(day_with("tiles.groundRelief.exaggeration", json!(-2)));
@@ -200,10 +200,10 @@ fn a_colour_is_a_curve_of_the_zoom() {
 fn what_is_not_a_style_file_is_refused() {
     assert_eq!(read(b"{\"scene\":{}}"), Err(ReadError::NotAStyleFile));
     let mut later = write(&StyleFile::new("9.0.0"));
-    // format_version is field 1, a varint: 08 02 → 08 03.
+    // format_version is field 1, a varint.
     assert_eq!(&later[4..6], &[0x08, FORMAT_VERSION as u8]);
-    later[5] = 3;
-    assert_eq!(read(&later), Err(ReadError::UnsupportedFormatVersion(3)));
+    later[5] = FORMAT_VERSION as u8 + 1;
+    assert_eq!(read(&later), Err(ReadError::UnsupportedFormatVersion(FORMAT_VERSION + 1)));
     // A layout that does not decode by this schema is named as well, not
     // called damaged: format 1 held a colour where a curve is now.
     let mut earlier = MAGIC.to_vec();

@@ -7,7 +7,7 @@ use crate::style::{
     BaseColors, ColorId, FeatureStyle, FillStyle, Hillshade, LabelOpacity, Palette, PaletteColor, TerrainOcclusion,
     TreePalette,
 };
-use crate::support::{RgbaCurve, Tile};
+use crate::support::{RgbCurve, RgbaCurve, Tile};
 use crate::Float4;
 
 /// Everything a style is told about one feature before it says how the
@@ -197,7 +197,10 @@ impl VectorTileStyle for BasicVectorTileStyle {
     /// Trees of the fallback colour.
     fn tree_palette(&self) -> TreePalette {
         let [r, g, b, _] = self.fallback_color;
-        TreePalette { crown_color: [r, g, b], crown_shade_color: [r, g, b], trunk_color: [r, g, b] }
+        {
+            let color = RgbCurve::constant([r, g, b]);
+            TreePalette { crown_color: color.clone(), crown_shade_color: color.clone(), trunk_color: color }
+        }
     }
 
     fn label_opacity(&self) -> LabelOpacity {

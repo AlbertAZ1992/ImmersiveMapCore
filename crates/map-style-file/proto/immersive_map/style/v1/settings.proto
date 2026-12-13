@@ -834,10 +834,10 @@ message TreePointStyle {
 // The tree palettes.
 message ImmersiveMapTreePalette {
   // The crown's top, in the light.
-  optional Rgb crown_color = 1;
+  optional RgbCurve crown_color = 1;
   // The crown's underside, in its own shade.
-  optional Rgb crown_shade_color = 2;
-  optional Rgb trunk_color = 3;
+  optional RgbCurve crown_shade_color = 2;
+  optional RgbCurve trunk_color = 3;
 }
 
 message FeatureStyles {
@@ -1010,13 +1010,13 @@ message ImmersiveMapHillshade {
   // How strongly the slopes are shaded: 0 draws none, 1 takes a slope that
   // faces the light square on, or turns away from it entirely, all the way
   // to its colour. 0.76 in the day's file.
-  optional double intensity = 1;
+  optional ZoomCurve intensity = 1;
   // The colour a slope turned away from the light is drawn toward, RGBA in 0...1. The alpha caps how far, 0.34 in the day's file.
-  optional Rgba shadow_color = 2;
+  optional RgbaCurve shadow_color = 2;
   // The colour a slope turned toward the light is drawn toward, RGBA in
   // 0...1. The alpha caps how far, 0.18 in the day's file: the light side of a
   // mountain keeps the map's colour, the shade side carries the form.
-  optional Rgba highlight_color = 3;
+  optional RgbaCurve highlight_color = 3;
   // Where the shading starts to fade, in metres from the eye, by the camera
   // zoom (read at the zoom the relief stands by): 60 km at zoom 10, 4 km at
   // 14 and 250 m at 18 in the day's file, halving with every zoom between the stops
@@ -1052,7 +1052,7 @@ message ImmersiveMapTerrainOcclusion {
   // How dark a point the terrain hides the sky from entirely is drawn, 0 to
   // 1: 0 draws nothing, 1 draws it black. 0.6 in the day's file: a deep valley reads
   // clearly darker, the colours of the map still show.
-  optional double strength = 2;
+  optional ZoomCurve strength = 2;
   // How far out the terrain is looked at for what hides the sky, in metres
   // on the ground. 3000 in the day's file: a valley between ridges a few kilometres
   // apart is read whole, a hill reads against its own surroundings. Farther
@@ -1663,7 +1663,7 @@ message SceneSettings {
 
 message SpaceSettings {
   // The colour of space behind the globe and the stars, RGBA in 0...1.
-  optional Rgba clear_color = 1;
+  optional RgbaCurve clear_color = 1;
   // Leaves everything outside the globe unpainted, so whatever the page puts
   // behind the map shows through: the frame is cleared to a fully
   // transparent pixel and the starfield layer (space background, stars and
@@ -1803,14 +1803,14 @@ message ShadowSettings {
   // `mapResolution`, the coverages and `maxCasterHeightMeters` decide between
   // them. Raising softness far also softens the contact where a building
   // meets the ground, which is what makes it read as standing on it.
-  optional double softness = 8;
+  optional ZoomCurve softness = 8;
   // The cast of the shadowed light, as an RGB multiplier applied on top of
   // `strength` where a surface is fully in shadow: white keeps the neutral
   // darkening, and the day's cool tint gives shadows the bluish cast of
   // light arriving only from the sky, which is what keeps a shadowed street
   // reading as daylight rather than as a grey stain. Components run `0...1`.
   // A partially shadowed fragment takes on the tint in proportion.
-  optional Rgb tint = 9;
+  optional RgbCurve tint = 9;
 }
 
 // The globe's atmosphere: a halo of scattered light around the planet's
@@ -1824,11 +1824,11 @@ message ShadowSettings {
 message AtmosphereSettings {
   optional bool is_enabled = 1;
   // The color of the scattered light, RGB in `0...1`. The very edge of the halo whitens toward the limb on its own.
-  optional Rgb color = 2;
+  optional RgbCurve color = 2;
   // Brightness multiplier of the halo and of the surface glow. Expected
   // range: `0...2`. 1 is the designed look, 0 leaves the sphere bare while
   // keeping the layer on. 1.2 in the day's file.
-  optional double intensity = 3;
+  optional ZoomCurve intensity = 3;
   // Width multiplier of the halo, relative to the globe radius, by the
   // camera zoom: 1 is the full shell, 0.25 a thin bright ring hugging the
   // limb, 3 three times the full shell. The halo scales with the globe on
@@ -1843,7 +1843,7 @@ message AtmosphereSettings {
   // halo is full where the limb faces the light and dims to a residual glow
   // opposite it. At 0 it is the same brightness all the way around. 0.69 in the day's
   // file.
-  optional double sun_influence = 5 [(range) = { min: 0, max: 1 }];
+  optional ZoomCurve sun_influence = 5 [(range) = { min: 0, max: 1 }];
 }
 
 // The sun on the globe: the planet's surface shaded by the sphere's normal
@@ -1877,9 +1877,9 @@ message GlobeLightSettings {
   // `-terminatorSoftness...terminatorSoftness` of it. 0.25 in the day's file, the
   // halo's own dusk. Smaller is a sharper line, 1 a dusk over the whole lit
   // half.
-  optional double terminator_softness = 5 [(range) = { min: 0, max: 1 }];
+  optional ZoomCurve terminator_softness = 5 [(range) = { min: 0, max: 1 }];
   // The colour the night side is drawn toward, RGB in `0...1`: a deep blue in the day's file, the planet's night under a blue sky.
-  optional Rgb night_color = 6;
+  optional RgbCurve night_color = 6;
 }
 
 // The sky of the flat presentation: above the horizon line the sky, a short
@@ -1894,12 +1894,12 @@ message GlobeLightSettings {
 message FogSettings {
   optional bool is_enabled = 1;
   // The sky's colour away from the horizon, RGB in `0...1`.
-  optional Rgb sky_color = 2;
+  optional RgbCurve sky_color = 2;
   // The colour at the horizon: the glow the sky brightens into over its last
   // degrees coming down and, unless it states its own, the ground fog, so
   // the two meet at the line in one colour. White in the day's file, the way a hazy
   // day's sky whitens toward the ground.
-  optional Rgb horizon_color = 3;
+  optional RgbCurve horizon_color = 3;
 }
 
 // The fog that lies on the ground of the flat map and thins upward:
@@ -1917,7 +1917,7 @@ message FogSettings {
 // high at every zoom, and a fog that begins 400 m from the camera begins
 // there however close the camera is.
 //
-// Every value but the colour follows the camera zoom, so the fog changes as
+// Every value follows the camera zoom, so the fog changes as
 // the camera zooms rather than at a step. The lengths and the density run
 // between their stops geometrically, the same ratio for every step of zoom,
 // the way the map's own scale changes, so two stops a few zooms apart follow
@@ -1970,7 +1970,7 @@ message GroundFogSettings {
   oneof color {
     option (nullable) = true;
     google.protobuf.NullValue color_null = 6;
-    Rgb color_value = 7;
+    RgbCurve color_value = 7;
   }
   // The most the fog veils anything, `0...1`: under 1 the farthest ground
   // still shows through, and at 0 there is no fog. The value to bring the fog
