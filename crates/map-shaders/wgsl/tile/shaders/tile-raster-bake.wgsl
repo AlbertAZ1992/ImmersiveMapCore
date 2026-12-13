@@ -43,5 +43,6 @@ fn tileRasterBakeVertex(in: TileRasterBakeIn) -> TileRasterBakeOut {
 
 @fragment
 fn tileRasterBakeFragment(in: TileRasterBakeOut) -> @location(0) vec4f {
-    return ecmApplyWatercolorFill(in.color, in.tileUV, overviewFade.cameraZoom);
+    let pixel = fwidth(in.tileUV);
+    return ecmApplyWatercolorFill(in.color, in.tileUV, overviewFade.cameraZoom, pixel);
 }

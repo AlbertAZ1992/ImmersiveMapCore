@@ -316,7 +316,7 @@ fn tileFragment(in: VertexOut) -> @location(0) vec4f {
     var color = tileFragmentColor(in);
     let isWater = !kTileLineFields && ecmIsWaterAlpha(color.a);
     if (!kTileLineFields) {
-        color = ecmApplyWatercolorFill(color, in.tileUV, overviewFade.cameraZoom);
+        color = ecmApplyWatercolorFill(color, in.tileUV, overviewFade.cameraZoom, waterPixel);
     }
     var rgb = color.rgb;
     if (kTileGroundRelief && !kTileLineFields) {

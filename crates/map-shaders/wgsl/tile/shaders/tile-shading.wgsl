@@ -271,10 +271,22 @@ fn ecmWaterBody(rgb: vec3f, uv: vec2f) -> vec3f {
     return rgb * (1.0 + light) + vec3f(0.0, 0.015, 0.012) * current;
 }
 
-fn ecmGroveColor(rgb: vec3f, uv: vec2f, wood: bool) -> vec3f {
+// A screen pixel can cover more than one pigment deposit at a shallow pitch.
+// Fade unresolved octaves towards their mean without flattening the broad wash.
+fn ecmVisibleInk(pixel: f32, frequency: f32) -> f32 {
+    return 1.0 - smoothstep(0.26, 0.78, pixel * frequency);
+}
+
+fn ecmFilteredNoise(uv: vec2f, period: i32, pixel: f32) -> f32 {
+    let weight = ecmVisibleInk(pixel, f32(period));
+    if (weight <= 0.0) { return 0.5; }
+    return mix(0.5, ecmPigmentNoise(uv, period), weight);
+}
+
+fn ecmGroveColor(rgb: vec3f, uv: vec2f, wood: bool, pixel: f32) -> vec3f {
     let stand = ecmPigmentNoise(uv, 9);
-    let edge = ecmPigmentNoise(uv, 34);
-    let canopy = ecmPigmentNoise(uv, 97);
+    let edge = ecmFilteredNoise(uv, 34, pixel);
+    let canopy = ecmFilteredNoise(uv, 97, pixel);
     let density = smoothstep(0.20, 0.82, 0.48 * stand + 0.32 * edge + 0.20 * canopy);
     let light = (0.5 - density) * 0.20 + (canopy - 0.5) * 0.06;
     let reach = select(0.52, 1.0, wood);
@@ -292,14 +304,16 @@ fn ecmIsWaterAlpha(alpha: f32) -> bool {
 
 // Keep the broad paper blooms readable through the zoom crossfade. The
 // displacement is itself periodic, so a pool can cross a tile edge.
-fn ecmWaterPrint(uv: vec2f, period: i32, t: f32, ink: bool) -> f32 {
+fn ecmWaterPrint(uv: vec2f, period: i32, t: f32, ink: bool, pixel: f32) -> f32 {
     let flow = vec2f(ecmPigmentNoise(uv, 5), ecmPigmentNoise(uv.yx, 7)) - 0.5;
     // Match the end of one octave to the beginning of the next. At street
     // scale the same print repeats many times, so break up the rows of blooms.
     let span = f32(period) * (1.0 + t);
     let bend = mix(0.18, 1.85, smoothstep(7.0, 32.0, span));
     let p = uv + flow * (bend / span);
-    let pool = mix(ecmPrintPool(p, period), ecmPrintPool(p, period * 2), t);
+    let broad = mix(0.5, ecmPrintPool(p, period), ecmVisibleInk(pixel, f32(period)));
+    let finer = mix(0.5, ecmPrintPool(p, period * 2), ecmVisibleInk(pixel, f32(period * 2)));
+    let pool = mix(broad, finer, t);
     let contrast = select(1.32, 1.11, ink) * (1.0 + 0.80 * t * (1.0 - t));
     return saturate(0.50 + (pool - 0.50) * contrast);
 }
@@ -308,13 +322,14 @@ fn ecmWaterPrint(uv: vec2f, period: i32, t: f32, ink: bool) -> f32 {
 /// by sentinel alphas (`0.996` watercolor water, `0.992` watercolor greenspace,
 /// `0.988` sumi-e ink-wash water, `0.994` standard water), normalizing alphas
 /// back to 1.0 while standard opaque fills (`1.0`) pass through unchanged.
-fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
+fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32, footprint: vec2f) -> vec4f {
+    let pixel = max(footprint.x, footprint.y);
     if (abs(color.a - 0.984) < 0.0015) {
         return vec4f(ecmWaterBody(color.rgb, tileUV), 1.0);
     }
     let wood = abs(color.a - 0.980) < 0.0015;
     if (wood || abs(color.a - 0.976) < 0.0015) {
-        return vec4f(ecmGroveColor(color.rgb, tileUV, wood), 1.0);
+        return vec4f(ecmGroveColor(color.rgb, tileUV, wood, pixel), 1.0);
     }
     if (abs(color.a - 0.994) < 0.0015) {
         return vec4f(color.rgb, 1.0);
@@ -342,13 +357,19 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
     if (foliage) {
         let drift = vec2f(ecmPigmentNoise(tileUV, 5), ecmPigmentNoise(tileUV.yx, 7));
         uv = tileUV + (drift - 0.5) * 0.055;
-        broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
-        fiber = ecmPigmentNoise(tileUV, 211);
+        broad = mix(
+            ecmFilteredNoise(uv, period, pixel),
+            ecmFilteredNoise(uv, period * 2, pixel), t
+        );
+        fiber = ecmFilteredNoise(tileUV, 211, pixel);
     } else {
-        broad = ecmWaterPrint(uv, period, t, mode == 3);
-        fiber = ecmPigmentNoise(uv, 64);
+        broad = ecmWaterPrint(uv, period, t, mode == 3, pixel);
+        fiber = ecmFilteredNoise(uv, 64, pixel);
     }
-    let pool = mix(ecmPigmentNoise(uv, period * 4), ecmPigmentNoise(uv, period * 8), t);
+    let pool = mix(
+        ecmFilteredNoise(uv, period * 4, pixel),
+        ecmFilteredNoise(uv, period * 8, pixel), t
+    );
     let deposit = max(0.0, broad - 0.30) * 0.50 + max(0.0, pool - 0.45) * 0.18;
     let lift = max(0.0, 0.65 - broad) * 0.75;
     var pigment = vec3f(64, 156, 190) / 255.0;
