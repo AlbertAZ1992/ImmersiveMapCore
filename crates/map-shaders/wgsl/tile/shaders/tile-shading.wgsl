@@ -290,6 +290,20 @@ fn ecmIsWaterAlpha(alpha: f32) -> bool {
         || abs(alpha - 0.988) < 0.0015;
 }
 
+// Keep the broad paper blooms readable through the zoom crossfade. The
+// displacement is itself periodic, so a pool can cross a tile edge.
+fn ecmWaterPrint(uv: vec2f, period: i32, t: f32, ink: bool) -> f32 {
+    let flow = vec2f(ecmPigmentNoise(uv, 5), ecmPigmentNoise(uv.yx, 7)) - 0.5;
+    // Match the end of one octave to the beginning of the next. At street
+    // scale the same print repeats many times, so break up the rows of blooms.
+    let span = f32(period) * (1.0 + t);
+    let bend = mix(0.18, 1.85, smoothstep(7.0, 32.0, span));
+    let p = uv + flow * (bend / span);
+    let pool = mix(ecmPrintPool(p, period), ecmPrintPool(p, period * 2), t);
+    let contrast = select(1.32, 1.11, ink) * (1.0 + 0.80 * t * (1.0 - t));
+    return saturate(0.50 + (pool - 0.50) * contrast);
+}
+
 /// EveryCityMap procedural 3-octave watercolor & ink-wash pigment fill, driven
 /// by sentinel alphas (`0.996` watercolor water, `0.992` watercolor greenspace,
 /// `0.988` sumi-e ink-wash water, `0.994` standard water), normalizing alphas
@@ -331,7 +345,7 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
         broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
         fiber = ecmPigmentNoise(tileUV, 211);
     } else {
-        broad = mix(ecmPrintPool(uv, period), ecmPrintPool(uv, period * 2), t);
+        broad = ecmWaterPrint(uv, period, t, mode == 3);
         fiber = ecmPigmentNoise(uv, 64);
     }
     let pool = mix(ecmPigmentNoise(uv, period * 4), ecmPigmentNoise(uv, period * 8), t);
@@ -352,7 +366,7 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
     paper = mix(color.rgb * 1.28, paper, ambient);
     // The paper lift is followed by terrain illumination and distance fog.
     // Keep a transparent underwash in daylight so the lake retains its hue.
-    let underwash = select(select(0.19, 0.11, mode == 3), 0.0, foliage) * ambient;
+    let underwash = select(select(0.15, 0.055, mode == 3), 0.0, foliage) * ambient;
     let painted = mix(color.rgb, pigment, deposit + underwash);
     let lifted = mix(painted, paper, lift) + vec3f((fiber - 0.5) * (3.0 / 255.0) * ambient);
     let opacity = select(0.92, 0.94, mode == 3);
