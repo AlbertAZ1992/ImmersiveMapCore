@@ -148,8 +148,9 @@ impl<V: CurveValue> Curve<V> {
         }
         let from = self.stops[upper - 1];
         let Some(to) = self.stops.get(upper) else { return from.value };
-        let t = (((zoom - from.zoom) / (to.zoom - from.zoom)) as f32).clamp(0.0, 1.0);
-        let smooth = || from.value.mix(to.value, t * t * (3.0 - 2.0 * t));
+        let share = (zoom - from.zoom) / (to.zoom - from.zoom);
+        let t = share as f32;
+        let smooth = || from.value.mix(to.value, map_geo::ease::smooth(share) as f32);
         match self.interpolation {
             ZoomCurveInterpolation::Smooth => smooth(),
             ZoomCurveInterpolation::Linear => from.value.mix(to.value, t),

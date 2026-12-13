@@ -79,8 +79,7 @@ pub fn morph_fade(presentation: &PresentationSettings, zoom: f64) -> f64 {
     let span = presentation.automatic_transition_span.max(0.0);
     let plane_zoom = presentation.automatic_transition_start_zoom + span;
     let width = (span * MORPH_FADE_SPAN_SHARE).max(1e-6);
-    let t = ((zoom - plane_zoom) / width).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    map_geo::ease::smooth((zoom - plane_zoom) / width)
 }
 
 /// The fog a frame draws with.

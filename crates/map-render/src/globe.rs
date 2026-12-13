@@ -142,8 +142,7 @@ impl GlobeLight {
         if surface != SurfaceMode::Spherical {
             return 0.0;
         }
-        let t = (transition / Self::MORPH_FADE_OUT_END).clamp(0.0, 1.0);
-        1.0 - t * t * (3.0 - 2.0 * t)
+        1.0 - map_geo::ease::smooth(transition / Self::MORPH_FADE_OUT_END)
     }
 
     /// The light a frame shades the globe with: the sun's direction, the
