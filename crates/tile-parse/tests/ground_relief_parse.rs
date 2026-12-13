@@ -166,6 +166,35 @@ fn parse(options: TileParseOptions, bytes: &[u8]) -> PreparedTile {
 
 // MARK: The buildings
 
+#[test]
+fn diagram_walls_keep_the_ground_drawings_at_street_zoom() {
+    use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
+
+    let bytes = encode_tile("building", &[FeatureSpec {
+        id: 7,
+        geometry: Geometry::Polygon(&[(540, 1050), (1024, 1050), (1024, 1536), (540, 1536)]),
+        tags: &[("class", "building"), ("render_height", "28")],
+    }]);
+    for (alpha, has_outline) in [(0.72, true), (0.96, false)] {
+        let mut map = ProtomapsBasemapMapStyle::default();
+        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha];
+        map.theme.features.building_edge_radius = 0.0;
+        map.theme.features.building_extrusion = true;
+        let style = MapStyleRuntime::new(&AnyMapStyle::new(&map));
+        let decisions = TileLabelDecisions::new(
+            style.style.as_ref(),
+            GlyphCoverage::legacy_atlas_for_tests(),
+            &LabelLanguage::english(),
+            LabelFallbackPolicy::International,
+        );
+        let parser = TileMvtParser::new(style, decisions, options(Some(15), 16, true));
+        let result = parser.parse(TILE, &bytes).expect("print tile").result;
+        assert_eq!(unify(&result).extruded.building_anchors.len(), 1);
+        assert_eq!(result.styles.contains_key(&Style::BLUEPRINT_EDGE), has_outline);
+        assert!(result.styles.values().any(|s| s.zoom_fade == [11.55, 12.55]));
+    }
+}
+
 /// 14.2 fixed point, the extruded vertex's position (`ExtrudedVertexIn.positionScale`).
 const EXTRUDED_POSITION_SCALE: f32 = 4.0;
 const EXTRUDED_VERTEX_STRIDE: usize = 12;

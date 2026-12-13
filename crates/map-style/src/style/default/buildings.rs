@@ -15,12 +15,10 @@ impl ProtomapsBasemapDefaultMapStyle {
 
     // Compare sends the print palette's alpha and square corners for its two
     // diagram styles. Keep these footprints independent of land-use colours.
-    fn diagram_fill(&self) -> Option<FillStyle> {
-        let features = &self.theme.features;
-        if features.building_edge_radius != 0.0 {
+    pub fn diagram_fill(color: [f32; 4], edge_radius: f32) -> Option<FillStyle> {
+        if edge_radius != 0.0 {
             return None;
         }
-        let color = features.building_fill_color;
         let key = if (color[3] - 0.72).abs() < 0.001 {
             Self::BLUEPRINT_FILL
         } else if (color[3] - 0.96).abs() < 0.001 {
@@ -55,7 +53,10 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         }
         if !features.building_extrusion {
-            if let Some(fill) = self.diagram_fill() {
+            if let Some(fill) = Self::diagram_fill(
+                features.building_fill_color,
+                features.building_edge_radius,
+            ) {
                 return FeatureStyle::Fill(fill);
             }
             let layers = &self.theme.layers;

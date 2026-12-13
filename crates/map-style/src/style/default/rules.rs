@@ -335,7 +335,13 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
     /// The palette's fingerprint and the rules' revision: a change to either
     /// re-prepares every tile.
     fn cache_fingerprint(&self) -> u32 {
-        self.theme.cache_fingerprint().wrapping_add(Self::IMPLEMENTATION_REVISION)
+        // Only raised print footprints need the new edge and fade buffers.
+        let f = &self.theme.features;
+        let raised_print = f.building_extrusion
+            && Self::diagram_fill(f.building_fill_color, f.building_edge_radius).is_some();
+        self.theme.cache_fingerprint()
+            .wrapping_add(Self::IMPLEMENTATION_REVISION)
+            .wrapping_add(u32::from(raised_print))
     }
 
     /// The land, the water and the ice of the theme, where no tile paints.

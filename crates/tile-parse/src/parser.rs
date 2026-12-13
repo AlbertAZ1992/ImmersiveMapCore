@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use map_style::adaptation::TileLabelDecisions;
+use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
 use map_style::style::{FeatureStyle, LinePass, LinePlacement, MapStyleRuntime};
 use mvt::GeometryType;
 use mvt::geometry::Polygon;
@@ -244,7 +245,16 @@ impl TileMvtParser {
                 }
             }
             FeatureStyle::Extrusion(extrusion) => {
-                result.register_style(BakedStyle::from_extrusion(extrusion), extrusion.key, LinePlacement::Ground);
+                let ground = match Style::diagram_fill(extrusion.color, extrusion.edge_radius) {
+                    Some(fill) => {
+                        crate::water_shore::append_polygon_edges(
+                            &fill, &polygons, tile, &self.options, result,
+                        );
+                        BakedStyle::from_fill(&fill)
+                    }
+                    None => BakedStyle::from_extrusion(extrusion),
+                };
+                result.register_style(ground, extrusion.key, LinePlacement::Ground);
                 let building = f.facts.building();
                 let info = r.buildings.extrusion(f.id(), building, extrusion, &polygons, parts, tile);
                 // Every outline, raised or not: a label can name an outline whose volume is its parts.
