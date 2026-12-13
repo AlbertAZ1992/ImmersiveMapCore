@@ -274,6 +274,8 @@ pub struct FrameStats {
     pub road_names_shown: usize,
     /// The names painted on the map, apart from `labels_shown`: one per name and world copy.
     pub surface_names_shown: usize,
+    /// Of `labels_shown`, the base labels standing on a roof: lifted by the buildings risen under them.
+    pub labels_on_roofs: usize,
 }
 
 /// Where the frames go: a window's surface, or a texture for a host with no window.
@@ -418,8 +420,10 @@ impl MapEngine {
         let text = label_atlases.as_ref().map(|_| system_glyphs.as_ref().map_or_else(text_layout::bundled, SystemGlyphAtlas::layout));
         let mut flat_tiles = FlatTilesSubsystem::new(&gpu.device, &gpu.queue, formats, tiles.loader(settings, text), gpu.capabilities.clip_distances, tiles.tree_model.as_deref(), settings);
         let sources = SharedLabelSources::default();
+        let building_rise = crate::tiles::buildings::SharedBuildingRise::default();
         if label_atlases.is_some() {
             flat_tiles.share_label_sources(sources.clone());
+            flat_tiles.share_building_rise(building_rise.clone());
             if let Some(atlas) = system_glyphs {
                 flat_tiles.use_system_glyphs(atlas);
             }
@@ -434,7 +438,7 @@ impl MapEngine {
                 })
         });
         let screen_labels = label_atlases.map(|atlases| {
-            let mut labels = ScreenLabelSubsystem::new(&gpu.device, formats, atlases, sources, settings.label_base);
+            let mut labels = ScreenLabelSubsystem::new(&gpu.device, formats, atlases, sources, building_rise, settings.label_base);
             labels.set_label_opacity(crate::tiles::loader::label_opacity(&settings.style));
             labels
         });
@@ -797,9 +801,9 @@ impl MapEngine {
     pub fn render(&mut self) -> Result<FrameStats, EngineError> {
         let input = ViewInput { camera_state: self.camera.camera_state(), planning_zoom: self.camera.planning_zoom(), draw_width: self.width as f64, draw_height: self.height as f64, forced_surface: None, relief_heights: None };
         let Some(view) = self.view.resolve(&self.settings, &input) else {
-            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0 });
+            return Ok(FrameStats { tiles: 0, target_zoom: 0, coverage_version: 0, tile_stats: TileStats::default(), spherical: false, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0, labels_on_roofs: 0 });
         };
-        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0 };
+        let mut stats = FrameStats { tiles: view.content.targets.len(), target_zoom: view.target_zoom, coverage_version: view.content.coverage_version, tile_stats: TileStats::default(), spherical: view.presentation.surface_mode == map_camera::SurfaceMode::Spherical, labels_shown: 0, road_names_shown: 0, surface_names_shown: 0, labels_on_roofs: 0 };
         let (frame, texture_view) = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -834,10 +838,16 @@ impl MapEngine {
         // The style's colours follow the planning zoom, and nothing of the surface.
         let palette = self.palette.resolve_frame(self.camera.planning_zoom());
         let base_colors = FrameBaseColors::resolve(&self.base_colors, self.camera.planning_zoom());
-        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, palette: &palette, base_colors, time_seconds, ground_fog, building_fog };
-        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.camera.planning_zoom(), self.uncovered_color.unwrap_or(base_colors.map.map(f64::from))) };
         // Labels off, no label work at all: the tiles parsed again without them land in their time.
         let labels_enabled = self.flat_tiles.label_settings().is_enabled;
+        // The road names hide behind the buildings from their zoom on, on the
+        // flat map: the overlay tests them against the world's depth.
+        let keeps_scene_depth = labels_enabled
+            && view.presentation.surface_mode == map_camera::SurfaceMode::Flat
+            && self.screen_labels.as_ref().and_then(ScreenLabelSubsystem::hides_road_names_from_zoom).is_some_and(|zoom| self.camera.planning_zoom() >= zoom);
+        let scene_depth = keeps_scene_depth.then(|| self.frame_engine.scene_depth(&self.gpu.device, self.width, self.height));
+        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, palette: &palette, base_colors, time_seconds, ground_fog, building_fog, scene_depth };
+        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.camera.planning_zoom(), self.uncovered_color.unwrap_or(base_colors.map.map(f64::from))), keeps_scene_depth };
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles, &mut self.horizon];
         // After the tiles, which hand it the frame's label sources as they plan.
         if labels_enabled && let Some(labels) = &mut self.screen_labels {
@@ -855,6 +865,7 @@ impl MapEngine {
         if labels_enabled {
             stats.labels_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::shown_count);
             stats.road_names_shown = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::road_names_shown);
+            stats.labels_on_roofs = self.screen_labels.as_ref().map_or(0, ScreenLabelSubsystem::labels_on_roofs);
             stats.surface_names_shown = self.surface_labels.as_ref().map_or(0, SurfaceLabelSubsystem::shown_count);
         }
         if let Some(frame) = frame {

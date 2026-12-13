@@ -262,6 +262,8 @@ pub struct FlatTilesSubsystem {
     device: wgpu::Device,
     /// Where the frame's label sources go for the labels, when the map draws them.
     label_sources: Option<SharedLabelSources>,
+    /// Where the frame's building rise goes for the labels on the roofs.
+    building_rise: Option<buildings::SharedBuildingRise>,
     /// The atlas of the system's glyphs, when the text is set with the host's fonts.
     pipelines: FlatTilePipelines,
     loader: TileLoader,
@@ -455,6 +457,12 @@ impl FlatTilesSubsystem {
         self.label_sources = Some(sources);
     }
 
+    /// Has the frame's building rise written to `rise` as the buildings are
+    /// planned, for the labels standing on their roofs.
+    pub fn share_building_rise(&mut self, rise: buildings::SharedBuildingRise) {
+        self.building_rise = Some(rise);
+    }
+
     /// Has the glyphs of the tiles' names drawn into the system's atlas
     /// by the loader's threads, before each tile lands: the loader sets the
     /// text with its fonts.
@@ -582,6 +590,7 @@ impl FlatTilesSubsystem {
         let mut subsystem = FlatTilesSubsystem {
             device: device.clone(),
             label_sources: None,
+            building_rise: None,
             pipelines,
             loader,
             resident: HashMap::new(),
@@ -1008,10 +1017,15 @@ impl FlatTilesSubsystem {
         // style's anchor zoom of 16), so one constant serves every tile.
         let meters_to_world_z = (flat.render_map_size / (4096.0 * 65536.0)) as f32;
         let ceiling = buildings::standing_ceiling(flat.render_map_size);
+        let mut coverage = self.building_rise.as_ref().map(|_| buildings::BuildingRiseCoverage::default());
         for placement in planned {
             let Some(extruded) = self.resident.get(&key(placement.tile)).and_then(|resident| resident.gpu.as_ref()).and_then(|gpu| gpu.extruded.as_ref()) else {
                 continue;
             };
+            // The roofs' labels stand on every quarter the tile draws, in view or not.
+            if let Some(coverage) = &mut coverage {
+                coverage.add(placement.tile, placement.quarters, self.rise.height_scale(&buildings::square(placement.tile, placement.wrap), context.time_seconds));
+            }
             let [ox, oy, size] = flat.tile_origin_and_size(placement.tile.x, placement.tile.y, placement.tile.z, placement.wrap);
             let quarters = buildings::visible_quarters(&context.view.camera.projection_view, ox, oy, size, ceiling, placement.quarters, extruded.by_quarters());
             // Kept off zero while the tile draws: the roofs' normals come out of the scaled matrix.
@@ -1029,6 +1043,9 @@ impl FlatTilesSubsystem {
             self.building_draws.push(BuildingDraw { tile: key(placement.tile), quarters, instance, stencil: stencil::reference(placement.tile.z) | stencil::SURFACE_MASK_BIT });
         }
         self.stats.buildings = keys.len();
+        if let (Some(shared), Some(coverage)) = (&self.building_rise, coverage) {
+            *shared.lock().expect("the building rise") = coverage;
+        }
     }
 
     /// The trees of the frame's placements on the plane (`TreeSubsystem.update`):

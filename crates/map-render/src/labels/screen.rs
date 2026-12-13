@@ -15,9 +15,12 @@
 //! Each draw is one instance whose record (80 bytes, `LabelDraw`) carries
 //! its style and the first label (or road glyph) of its tile.
 //!
-//! The road names hide behind nothing yet: the scene test against the
-//! world's depth waits for the buildings (step 5), so the road scene is
-//! bound switched off.
+//! The road names hide behind the buildings from the file's zoom on, on the
+//! flat map (`LabelBaseSettings::road_names_hide_behind_buildings_from_zoom`):
+//! on those frames the world's depth is kept (`FrameContext::scene_depth`),
+//! and a pixel of a name is dropped where the world drew something nearer
+//! than the glyph's place on the road. On the other frames the road scene is
+//! bound switched off, over a one-texel depth.
 
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +32,7 @@ use super::cache::{LabelSource, record};
 use super::prepare::{BaseLabelPrepare, LabelBaseSettings, LabelFrameInput, ROAD_GLYPH_FLOATS};
 use super::tile_labels::{LABEL_VERTEX_BYTES, TileLabels};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
+use crate::tiles::buildings::SharedBuildingRise;
 use crate::render_layer::{RenderLayer, RenderPassAvailability};
 
 /// The frame's label sources, written by the tile subsystem as it plans and
@@ -165,6 +169,8 @@ pub fn route_shield_record(style: &RouteShieldRunStyle, palette: &[f32]) -> [f32
 pub struct ScreenLabelSubsystem {
     device: wgpu::Device,
     sources: SharedLabelSources,
+    /// The frame's building rise, written by the tiles: the labels on the roofs stand on it.
+    building_rise: SharedBuildingRise,
     prepare: BaseLabelPrepare,
     label_opacity: LabelOpacity,
     pipelines: [wgpu::RenderPipeline; 3],
@@ -173,7 +179,12 @@ pub struct ScreenLabelSubsystem {
     frame_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     atlas_groups: [wgpu::BindGroup; 3],
+    scene_layout: wgpu::BindGroupLayout,
+    scene_uniform: wgpu::Buffer,
+    fallback_depth: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
+    /// The world depth `scene_group` is bound over (`SceneDepth::generation`), `None` for the fallback.
+    scene_bound: Option<u64>,
     frame_uniform: wgpu::Buffer,
     label_buffer: wgpu::Buffer,
     road_glyph_buffer: wgpu::Buffer,
@@ -185,7 +196,7 @@ pub struct ScreenLabelSubsystem {
 }
 
 impl ScreenLabelSubsystem {
-    pub fn new(device: &wgpu::Device, formats: FrameFormats, atlases: LabelAtlases, sources: SharedLabelSources, settings: LabelBaseSettings) -> ScreenLabelSubsystem {
+    pub fn new(device: &wgpu::Device, formats: FrameFormats, atlases: LabelAtlases, sources: SharedLabelSources, building_rise: SharedBuildingRise, settings: LabelBaseSettings) -> ScreenLabelSubsystem {
         let (source, depth_as_float) = label_text_source(map_shaders::source("labels/shaders/label-text.wgsl").expect("map-shaders has the label shader"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("labels"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let scene_sample_type = if depth_as_float { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth };
@@ -279,7 +290,7 @@ impl ScreenLabelSubsystem {
             })
         };
         let atlas_groups = [atlas_group(&atlases.text, "label atlas bold"), atlas_group(&atlases.thin_text, "label atlas thin"), atlas_group(&atlases.poi_sprites, "poi sprites")];
-        // The road names' scene: off, over a one-texel depth, until there are buildings to hide behind.
+        // The road names' scene: off, over a one-texel depth, until a frame keeps the world's.
         let scene_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("road label scene"), size: ROAD_LABEL_SCENE_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let fallback_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("road label scene fallback"),
@@ -292,11 +303,7 @@ impl ScreenLabelSubsystem {
             view_formats: &[],
         });
         let fallback_view = fallback_depth.create_view(&wgpu::TextureViewDescriptor::default());
-        let scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("road label scene"),
-            layout: &scene_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: scene_uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fallback_view) }],
-        });
+        let scene_group = Self::scene_group(device, &scene_layout, &scene_uniform, &fallback_view);
         let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("label frame"), size: LABEL_FRAME_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let label_buffer = storage(device, "label records", 32 * 1024);
         let road_glyph_buffer = storage(device, "road glyph records", ROAD_GLYPH_RECORD_BYTES * 1024);
@@ -306,6 +313,7 @@ impl ScreenLabelSubsystem {
         ScreenLabelSubsystem {
             device: device.clone(),
             sources,
+            building_rise,
             prepare: BaseLabelPrepare::new(LabelBaseSettings { road_names, ..settings }),
             label_opacity: LabelOpacity::solid(),
             pipelines,
@@ -313,7 +321,11 @@ impl ScreenLabelSubsystem {
             frame_layout,
             draw_layout,
             atlas_groups,
+            scene_layout,
+            scene_uniform,
+            fallback_depth: fallback_view,
             scene_group,
+            scene_bound: None,
             frame_uniform,
             label_buffer,
             road_glyph_buffer,
@@ -331,6 +343,50 @@ impl ScreenLabelSubsystem {
             layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: labels.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: road_glyphs.as_entire_binding() }],
         })
+    }
+
+    fn scene_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("road label scene"),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) }],
+        })
+    }
+
+    /// The camera zoom from which the road names hide behind the buildings
+    /// on the flat map, `None` where they never do or are not drawn: the
+    /// frames from there keep the world's depth for them.
+    pub fn hides_road_names_from_zoom(&self) -> Option<f64> {
+        let settings = self.prepare.settings();
+        settings.road_names.then_some(settings.road_names_hide_behind_buildings_from_zoom).flatten()
+    }
+
+    /// The road names' scene for the frame (`RoadLabelScene` in
+    /// `label-text.wgsl`): the GPU's camera matrix, whose depth is the world
+    /// pass's, the inverse of the CPU's, the eye and the drawable, with the
+    /// test on; all zero, the test off, on a frame that kept no world depth.
+    /// The group is bound over that depth, made again for a new texture.
+    fn write_scene(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
+        let mut scene = [0u8; ROAD_LABEL_SCENE_BYTES as usize];
+        let camera = &context.view.camera;
+        let kept = context.scene_depth.as_ref().and_then(|depth| map_geo::matrix::inverted(&camera.projection_view).map(|inverse| (depth, inverse)));
+        let depth = kept.as_ref().map(|(depth, _)| *depth);
+        if let Some((_, inverse)) = &kept {
+            let floats = context.projection_view.iter().copied().chain(inverse.iter().map(|&value| value as f32)).chain(camera.eye.iter().map(|&value| value as f32));
+            for (bytes, value) in scene.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+                bytes.copy_from_slice(&value.to_le_bytes());
+            }
+            scene[140..144].copy_from_slice(&1u32.to_le_bytes());
+            scene[144..148].copy_from_slice(&(context.draw_width as f32).to_le_bytes());
+            scene[148..152].copy_from_slice(&(context.draw_height as f32).to_le_bytes());
+        }
+        queue.write_buffer(&self.scene_uniform, 0, &scene);
+        let generation = depth.map(|depth| depth.generation);
+        if generation != self.scene_bound {
+            let view = depth.map_or(&self.fallback_depth, |depth| &depth.view);
+            self.scene_group = Self::scene_group(&self.device, &self.scene_layout, &self.scene_uniform, view);
+            self.scene_bound = generation;
+        }
     }
 
     fn draw_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
@@ -356,6 +412,11 @@ impl ScreenLabelSubsystem {
     /// The labels the last frame showed, at least partly: the base labels and the road names' instances.
     pub fn shown_count(&self) -> usize {
         self.prepare.alphas().iter().chain(self.prepare.road_alphas()).filter(|&&alpha| alpha > 0.0).count()
+    }
+
+    /// The base labels the last frame showed, at least partly, standing on a roof.
+    pub fn labels_on_roofs(&self) -> usize {
+        self.prepare.alphas().iter().zip(self.prepare.anchors()).filter(|(alpha, anchor)| **alpha > 0.0 && anchor[2] > 0.0).count()
     }
 
     /// The road names the last frame showed, at least partly, one per road and anchor.
@@ -427,6 +488,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
 
     fn update(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
         let sources = std::mem::take(&mut *self.sources.lock().expect("the label sources"));
+        let building_rise = self.building_rise.lock().expect("the building rise").clone();
         let view = context.view;
         let presentation = &view.presentation;
         let input = LabelFrameInput {
@@ -444,6 +506,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             time_seconds: context.time_seconds,
             flat_render_state: presentation.flat,
             globe: presentation.globe,
+            building_rise: &building_rise,
         };
         self.prepare.update(&input);
         *self.sources.lock().expect("the label sources") = sources;
@@ -481,6 +544,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             self.draw_group = Self::draw_group(&self.device, &self.draw_layout, &self.draw_buffer);
         }
         queue.write_buffer(&self.draw_buffer, 0, &self.draw_records);
+        self.write_scene(context, queue);
 
     }
 

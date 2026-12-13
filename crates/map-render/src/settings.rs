@@ -240,6 +240,8 @@ struct LabelBaseRepr {
 #[serde(rename_all = "camelCase")]
 struct LabelRoadRepr {
     max_glyph_turn_radians: f64,
+    #[serde(default)]
+    hides_behind_buildings_from_zoom: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -331,6 +333,7 @@ impl MapSettings {
                 local_detail_maximum_distance_meters: labels.base.local_detail_maximum_distance_meters,
                 max_glyph_turn_radians: labels.road.max_glyph_turn_radians,
                 road_names: true,
+                road_names_hide_behind_buildings_from_zoom: labels.road.hides_behind_buildings_from_zoom,
             },
             label_glyphs: labels.glyphs,
             tile_source,
