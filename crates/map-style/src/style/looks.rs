@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::style::LabelTextStyle;
-use crate::support::ZoomCurve;
+use crate::support::{RgbaCurve, ZoomCurve};
 use crate::{Float3, Float4};
 
 /// The colours of what no tile paints, stated by the style like every other
@@ -18,13 +18,14 @@ use crate::{Float3, Float4};
 /// polar caps past the last Mercator tile row, the north continuing the
 /// open ocean and the south the ice sheet. The built-in style takes all
 /// three from its theme, so a recolour of the land, the water and the ice
-/// carries to them by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// carries to them by itself. Each is a curve of the camera zoom, read by
+/// the frame at the zoom it reads the palette at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseColors {
-    pub map: Float4,
-    pub north_cap: Float4,
-    pub south_cap: Float4,
+    pub map: RgbaCurve,
+    pub north_cap: RgbaCurve,
+    pub south_cap: RgbaCurve,
 }
 
 /// How the ground's slopes are shaded where the relief stands, stated by

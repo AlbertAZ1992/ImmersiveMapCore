@@ -145,15 +145,6 @@ struct SphereDraw {
     stencil: u32,
 }
 
-/// The two caps' colours, north and south (`GlobeCapPalette`): the style's
-/// base colours, each made opaque, as the planet past the last tile row.
-fn cap_colors(style: &ProtomapsBasemapMapStyle) -> [[f32; 4]; 2] {
-    use map_style::style::AnyMapStyle;
-    let base = AnyMapStyle::new(style).vector_tile_style().base_colors();
-    let opaque = |color: [f32; 4]| [color[0], color[1], color[2], 1.0];
-    [opaque(base.north_cap), opaque(base.south_cap)]
-}
-
 /// The style's palette: the colours its tiles and labels name by place,
 /// resolved for each frame (`TilePaletteRenderSubsystem`).
 pub fn style_palette(style: &ProtomapsBasemapMapStyle) -> map_style::style::Palette {
@@ -294,7 +285,6 @@ pub struct FlatTilesSubsystem {
     morph: bool,
     /// The polar caps, north and south, and their colours.
     caps: [GridMesh; 2],
-    cap_colors: [[f32; 4]; 2],
     /// The style's tree colours, which the trees' frame reads.
     tree_palette: map_style::style::TreePalette,
     /// The buffer the frame's palette is written to.
@@ -605,7 +595,6 @@ impl FlatTilesSubsystem {
             globe_buffer,
             grids: HashMap::new(),
             caps,
-            cap_colors: cap_colors(&settings.style),
             tree_palette: super::loader::tree_palette(&settings.style),
             palette_buffer,
             lays_backdrop: true,
@@ -719,7 +708,6 @@ impl FlatTilesSubsystem {
         if self.loader.set_parse_settings(settings) == revision {
             return;
         }
-        self.cap_colors = cap_colors(&style);
         self.tree_palette = super::loader::tree_palette(&style);
         for resident in self.resident.values_mut() {
             // A tile the archive does not have is missing in every style.
@@ -1467,8 +1455,8 @@ impl RenderSubsystem for FlatTilesSubsystem {
         self.cap_records = None;
         if self.sphere {
             self.record_sphere_draws(context, &placements);
-            // The caps' records: each its colour in the first row.
-            let cap_colors = self.cap_colors;
+            // The caps' records: each its colour in the first row, made opaque, as the planet past the last tile row.
+            let cap_colors = [context.base_colors.north_cap, context.base_colors.south_cap].map(|color| [color[0], color[1], color[2], 1.0]);
             self.cap_records = Some(cap_colors.map(|color| {
                 let instance = (self.records.len() as u64 / pipelines::TILE_DRAW_BYTES) as u32;
                 let mut values = [0.0f32; 20];

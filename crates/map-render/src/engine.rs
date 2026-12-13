@@ -44,7 +44,7 @@ use map_frame::view::{FrameView, ViewInput, ViewSettings};
 use map_geo::matrix;
 use map_visibility::rule_sets::RingRuleSets;
 
-use crate::frame::{FrameContext, FrameEngine, FrameFormats, FrameSetup, RenderSubsystem};
+use crate::frame::{FrameBaseColors, FrameContext, FrameEngine, FrameFormats, FrameSetup, RenderSubsystem};
 use crate::gpu::GpuContext;
 use crate::render_layer::{RenderPassAvailability, RenderSurfaceMode};
 use crate::ground_fog::{self, GroundFogInput};
@@ -57,7 +57,7 @@ use crate::scene::{SceneSettings, frame_clear_color};
 use crate::settings::{GestureSettings, LabelGlyphs, MapSettings};
 use crate::starfield::StarfieldSubsystem;
 use crate::tile_grid::TileGridSubsystem;
-use map_style::style::{Attribution, AttributionCredit};
+use map_style::style::{Attribution, AttributionCredit, BaseColors};
 
 use crate::tiles::archive::{Archive, FileRanges, HttpRanges, MemoryRanges};
 use crate::tiles::cache::DiskCache;
@@ -225,17 +225,12 @@ impl TileSettings {
         TileLoader::new(source, overview, cache, self.loader_threads.unwrap_or_else(TileLoader::default_threads), ParseSettings { style: settings.style.clone(), labels: settings.labels.clone(), trees_maximum_per_tile: 0 }, labels)
     }
 }
-/// The style's map colour (`BaseColors::map`, the land's): what shows
-/// under a tile not in yet, in sRGB as the target takes it, what space
-/// brightens into as the globe unrolls, and the air's colour with the air
-/// off.
-fn map_color(style: &ProtomapsBasemapMapStyle) -> [f64; 4] {
+/// What of the map no tile paints: its `map` shows under a tile not in yet,
+/// in sRGB as the target takes it, is what space brightens into as the globe
+/// unrolls, and the air's colour with the air off.
+fn base_colors(style: &ProtomapsBasemapMapStyle) -> BaseColors {
     use map_style::style::AnyMapStyle;
-    AnyMapStyle::new(style).vector_tile_style().base_colors().map.map(f64::from)
-}
-
-fn rgb(color: [f64; 4]) -> [f64; 3] {
-    [color[0], color[1], color[2]]
+    AnyMapStyle::new(style).vector_tile_style().base_colors()
 }
 
 #[derive(Debug)]
@@ -306,8 +301,8 @@ pub struct MapEngine {
     starfield: StarfieldSubsystem,
     horizon: HorizonSubsystem,
     scene: SceneSettings,
-    /// The style's map colour, `map_color(style)`.
-    map_color: [f64; 4],
+    /// The style's base colours, `base_colors(style)`, read at each frame's zoom.
+    base_colors: BaseColors,
     /// The frames' clock: since the engine was made, or the time a host fixed.
     started: std::time::Instant,
     fixed_time: Option<f64>,
@@ -445,12 +440,11 @@ impl MapEngine {
         });
         let scene = settings.scene.clone();
         let starfield = StarfieldSubsystem::new(&gpu.device, formats, &scene);
-        let map_color = map_color(&settings.style);
-        let horizon = HorizonSubsystem::new(&gpu.device, formats, &scene, settings.presentation, rgb(map_color));
+        let horizon = HorizonSubsystem::new(&gpu.device, formats, &scene, settings.presentation);
         let mut camera = CameraStateController::new(settings.camera);
         // Moscow's centre, as the engine's other ports start.
         camera.set_camera_position(55.751244, 37.618423, 12.0, 0.0, 0.0).expect("a position within the map");
-        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, surface_labels, style: settings.style.clone(), palette: crate::tiles::subsystem::style_palette(&settings.style), tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, map_color, started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(settings), camera_settings: settings.camera, gestures: settings.gestures, draws_system_glyphs, width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&settings.camera)), attribution: tiles.resolved_attribution(&settings.overview) }
+        MapEngine { gpu, target, frame_engine: FrameEngine::new(formats), flat_tiles, screen_labels, surface_labels, style: settings.style.clone(), palette: crate::tiles::subsystem::style_palette(&settings.style), tile_grid, show_tile_grid: false, uncovered_color: None, starfield, horizon, scene, base_colors: base_colors(&settings.style), started: std::time::Instant::now(), fixed_time: None, frame_number: 0, camera, view: FrameView::new(), settings: view_settings(settings), camera_settings: settings.camera, gestures: settings.gestures, draws_system_glyphs, width: width.max(1), height: height.max(1), pixels_per_point: pixels_per_point.max(0.1), flight: CameraFlightAnimator::default(), pan_inertia: PanInertia::new(PanInertiaConfiguration::from_settings(&settings.camera)), attribution: tiles.resolved_attribution(&settings.overview) }
     }
 
     /// Whether the map has its labels: the host shipped their images and
@@ -480,7 +474,7 @@ impl MapEngine {
     /// New settings for what surrounds the map, drawn from the next frame.
     pub fn set_scene_settings(&mut self, scene: SceneSettings) {
         self.starfield.set_settings(&self.gpu.device, &scene);
-        self.horizon.set_settings(&scene, rgb(self.map_color));
+        self.horizon.set_settings(&scene);
         self.flat_tiles.set_extrusion(scene.extrusion);
         self.flat_tiles.set_light(scene.light);
         self.flat_tiles.set_globe_light(scene.globe_light.clone());
@@ -559,11 +553,8 @@ impl MapEngine {
         if let Some(labels) = &mut self.surface_labels {
             labels.set_label_opacity(opacity);
         }
-        self.map_color = map_color(&style);
+        self.base_colors = base_colors(&style);
         self.style = style;
-        // The horizon, under no ground fog colour of its own, takes the new map's colour.
-        let scene = self.scene.clone();
-        self.set_scene_settings(scene);
     }
 
     /// The style the map is drawn in.
@@ -828,7 +819,6 @@ impl MapEngine {
         let projection_view = matrix::multiply(&RenderCamera::gpu_clip_depth_adjustment(), &view.camera.projection_view).map(|value| value as f32);
         self.frame_number += 1;
         let globe_handover = self.settings.presentation.air_handover(view.presentation.globe.transition);
-        let ground_handover = if view.presentation.surface_mode == map_camera::SurfaceMode::Spherical { self.settings.presentation.air_handover(view.presentation.transition) } else { 1.0 };
         let time_seconds = self.fixed_time.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let latitude = map_geo::projection::latitude_from_normalized_world_y(view.presentation.camera_state.center_world_mercator[1]);
         let ground_fog = ground_fog::resolve(&GroundFogInput {
@@ -841,11 +831,11 @@ impl MapEngine {
             zoom: self.camera.planning_zoom(),
         });
         let building_fog = if self.scene.ground_fog.veils_buildings { ground_fog } else { ground_fog::GroundFogUniform::DISABLED };
-        // The palette: the globe's look handed over to the plane's (1 on the
-        // plane), a look switched at a camera zoom read at the planning zoom.
-        let palette = self.palette.resolve_frame(ground_handover as f32, self.camera.planning_zoom() as f32);
-        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, ground_handover, palette: &palette, time_seconds, ground_fog, building_fog };
-        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(self.map_color)) };
+        // The style's colours follow the planning zoom, and nothing of the surface.
+        let palette = self.palette.resolve_frame(self.camera.planning_zoom());
+        let base_colors = FrameBaseColors::resolve(&self.base_colors, self.camera.planning_zoom());
+        let context = FrameContext { frame_number: self.frame_number, draw_width: self.width, draw_height: self.height, pixels_per_point: self.pixels_per_point, planning_zoom: self.camera.planning_zoom(), view: &view, projection_view, globe_handover, palette: &palette, base_colors, time_seconds, ground_fog, building_fog };
+        let setup = FrameSetup { availability: availability(view.presentation.surface_mode), clear_color: frame_clear_color(globe_handover, &self.scene.space, self.uncovered_color.unwrap_or(base_colors.map.map(f64::from))) };
         // Labels off, no label work at all: the tiles parsed again without them land in their time.
         let labels_enabled = self.flat_tiles.label_settings().is_enabled;
         let mut subsystems: Vec<&mut dyn RenderSubsystem> = vec![&mut self.starfield, &mut self.flat_tiles, &mut self.horizon];

@@ -7,7 +7,7 @@ use crate::style::{
     BaseColors, ColorId, FeatureStyle, FillStyle, Hillshade, LabelOpacity, Palette, PaletteColor, TerrainOcclusion,
     TreePalette,
 };
-use crate::support::Tile;
+use crate::support::{RgbaCurve, Tile};
 use crate::Float4;
 
 /// Everything a style is told about one feature before it says how the
@@ -182,7 +182,8 @@ impl VectorTileStyle for BasicVectorTileStyle {
 
     /// The fallback colour, where no tile has arrived and at the caps.
     fn base_colors(&self) -> BaseColors {
-        BaseColors { map: self.fallback_color, north_cap: self.fallback_color, south_cap: self.fallback_color }
+        let color = RgbaCurve::constant(self.fallback_color);
+        BaseColors { map: color.clone(), north_cap: color.clone(), south_cap: color }
     }
 
     fn hillshade(&self) -> Hillshade {

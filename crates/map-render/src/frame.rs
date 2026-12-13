@@ -17,6 +17,20 @@ use map_frame::view::View;
 
 use crate::render_layer::{RenderLayer, RenderPassAvailability, pass_layers};
 
+/// The style's base colours (`BaseColors`) as a frame draws them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameBaseColors {
+    pub map: [f32; 4],
+    pub north_cap: [f32; 4],
+    pub south_cap: [f32; 4],
+}
+
+impl FrameBaseColors {
+    pub fn resolve(colors: &map_style::style::BaseColors, camera_zoom: f64) -> FrameBaseColors {
+        FrameBaseColors { map: colors.map.value(camera_zoom), north_cap: colors.north_cap.value(camera_zoom), south_cap: colors.south_cap.value(camera_zoom) }
+    }
+}
+
 /// What every subsystem reads of a frame.
 pub struct FrameContext<'a> {
     pub frame_number: u64,
@@ -33,16 +47,13 @@ pub struct FrameContext<'a> {
     /// How far the globe's look has been handed over to the plane's
     /// (`PresentationSettings::air_handover` at the geometry's transition).
     pub globe_handover: f64,
-    /// How far the globe's look of the ground and its names has been handed
-    /// over to the plane's: the air's curve at the semantic transition on
-    /// the globe, 1 on the plane (the Swift `FrameContext.groundHandover`).
-    /// What the frame's palette is resolved by.
-    pub ground_handover: f64,
     /// The colours of the style's palette as this frame draws them, RGBA a
-    /// colour, in the palette's order (`Palette::resolve_frame` at
-    /// `ground_handover` and the planning zoom): what the tiles' shaders
-    /// read by place and the labels' records are filled from.
+    /// colour, in the palette's order (`Palette::resolve_frame` at the
+    /// planning zoom): what the tiles' shaders read by place and the labels'
+    /// records are filled from.
     pub palette: &'a [f32],
+    /// What of the map no tile paints, at the planning zoom as the palette.
+    pub base_colors: FrameBaseColors,
     /// The frame's clock, seconds: what animates without the camera, such as the stars' twinkle.
     pub time_seconds: f64,
     /// The fog on the flat map's ground, which what stands on it draws with.

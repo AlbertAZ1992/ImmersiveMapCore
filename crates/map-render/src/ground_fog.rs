@@ -13,7 +13,7 @@
 //! the mountains' own air.
 
 use map_camera::{PresentationSettings, SurfaceMode};
-use map_style::support::{ZoomCurve, ZoomCurveInterpolation};
+use map_style::support::ZoomCurve;
 
 use crate::scene::{FogSettings, GroundFogSettings};
 
@@ -87,7 +87,7 @@ pub fn morph_fade(presentation: &PresentationSettings, zoom: f64) -> f64 {
 pub fn resolve(input: &GroundFogInput) -> GroundFogUniform {
     let fog = input.fog;
     let zoom = input.zoom;
-    let length = |curve: &ZoomCurve| f64::from(curve.value_with(zoom, ZoomCurveInterpolation::Geometric)).max(0.0);
+    let length = |curve: &ZoomCurve| f64::from(curve.value(zoom)).max(0.0);
     let strength = morph_fade(input.presentation, zoom) * if fog.is_enabled { 1.0 } else { 0.0 };
     let maximum_opacity = f64::from(fog.maximum_opacity.value(zoom)).clamp(0.0, 1.0);
     let units_per_meter = input.world_units_per_meter;

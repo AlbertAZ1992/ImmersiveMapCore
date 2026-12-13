@@ -159,7 +159,7 @@ struct RoadLabelStyle {
 
 impl VectorTileStyle for RoadLabelStyle {
     fn base_colors(&self) -> map_style::style::BaseColors {
-        map_style::style::BaseColors { map: [0.0; 4], north_cap: [0.0; 4], south_cap: [0.0; 4] }
+        map_style::style::BaseColors { map: [0.0; 4].into(), north_cap: [0.0; 4].into(), south_cap: [0.0; 4].into() }
     }
 
     fn hillshade(&self) -> map_style::style::Hillshade {
@@ -222,7 +222,7 @@ impl FallbackWaterLabelStyle {
 
 impl VectorTileStyle for FallbackWaterLabelStyle {
     fn base_colors(&self) -> map_style::style::BaseColors {
-        map_style::style::BaseColors { map: [0.0; 4], north_cap: [0.0; 4], south_cap: [0.0; 4] }
+        map_style::style::BaseColors { map: [0.0; 4].into(), north_cap: [0.0; 4].into(), south_cap: [0.0; 4].into() }
     }
 
     fn hillshade(&self) -> map_style::style::Hillshade {

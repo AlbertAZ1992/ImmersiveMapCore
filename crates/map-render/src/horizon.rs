@@ -321,12 +321,11 @@ pub struct HorizonSubsystem {
     bind_group: wgpu::BindGroup,
     scene: SceneSettings,
     presentation: PresentationSettings,
-    map_color: [f64; 3],
     haze: Option<HorizonHaze>,
 }
 
 impl HorizonSubsystem {
-    pub fn new(device: &wgpu::Device, formats: FrameFormats, scene: &SceneSettings, presentation: PresentationSettings, map_color: [f64; 3]) -> HorizonSubsystem {
+    pub fn new(device: &wgpu::Device, formats: FrameFormats, scene: &SceneSettings, presentation: PresentationSettings) -> HorizonSubsystem {
         use wgpu::util::DeviceExt;
         let source = map_shaders::source("horizon/shaders/horizon.wgsl").expect("map-shaders has the horizon shader");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("horizon"), source: wgpu::ShaderSource::Wgsl(source.into()) });
@@ -373,13 +372,11 @@ impl HorizonSubsystem {
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("horizon band indices"), contents: &mesh_indices.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>(), usage: wgpu::BufferUsages::INDEX });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("horizon"), size: HORIZON_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("horizon"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
-        HorizonSubsystem { sky, ground, vertices, indices, index_count: mesh_indices.len() as u32, uniform, bind_group, scene: scene.clone(), presentation, map_color, haze: None }
+        HorizonSubsystem { sky, ground, vertices, indices, index_count: mesh_indices.len() as u32, uniform, bind_group, scene: scene.clone(), presentation, haze: None }
     }
 
-    /// New settings, and the style's map colour.
-    pub fn set_settings(&mut self, scene: &SceneSettings, map_color: [f64; 3]) {
+    pub fn set_settings(&mut self, scene: &SceneSettings) {
         self.scene = scene.clone();
-        self.map_color = map_color;
     }
 
     /// Where the globe hands its air over to the plane's.
@@ -408,7 +405,7 @@ impl RenderSubsystem for HorizonSubsystem {
         let haze = resolve(&HorizonInput {
             scene: &self.scene,
             presentation: &self.presentation,
-            map_color: self.map_color,
+            map_color: [0, 1, 2].map(|i| f64::from(context.base_colors.map[i])),
             transition: presentation.transition,
             zoom: presentation.camera_state.zoom,
             globe: presentation.globe,
