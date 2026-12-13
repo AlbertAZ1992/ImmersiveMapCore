@@ -201,6 +201,22 @@ fn windowDepth(p: vec2f, aa: vec2f, pane: f32, tower: f32, width: f32) -> f32 {
     return clear * mix(0.10 * sill - 0.14 * jamb, 0.18 * fin - 0.095 * jamb, tower);
 }
 
+// Group bays in threes on framed towers and keep the slab lip separate
+// from the shadow beneath it. A group survives longer than a single pane.
+fn facadeCourses(uv: vec2f, aa: vec2f, vertical: bool, tower: f32) -> f32 {
+    let px = aa.x / 3.0;
+    let x = fract((uv.x + 1.0) / 3.0);
+    let pier = facadeBand(x, 0.5, 0.045, px);
+    let recess = facadeBand(x, 0.564, 0.028, px);
+    let reveal = (0.13 * pier - 0.17 * recess) * (1.0 - smoothstep(0.03, 0.14, px));
+    let y = fract(uv.y);
+    let ledge = facadeBand(y, 0.112, 0.037, aa.y);
+    let shadow = facadeBand(y, 0.041, 0.058, aa.y);
+    let course = (0.09 * ledge - 0.18 * shadow) * (1.0 - smoothstep(0.07, 0.28, aa.y));
+    let ribs = select(0.17, 0.86, vertical) * tower;
+    return mix(course, reveal, ribs);
+}
+
 // Place horizontal courses between a ground-floor shopfront and a parapet.
 // The coordinate frame belongs to the building, so panning never scrolls the windows.
 fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
@@ -282,16 +298,16 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
         return mix(facade, wall * 1.06, roof);
     }
 
-    let wallWarm = vec3f(0.962, 0.874, 0.798);
+    let wallWarm = vec3f(0.917, 0.894, 0.853);
     let wallCool = vec3f(0.855, 0.911, 0.922);
     let stone = mix(wallCool, wallWarm, smoothstep(0.26, 0.82, finish));
-    let enamel = mix(stone, vec3f(1.0, 0.979, 0.942), 0.48 * tall);
+    let enamel = mix(stone, vec3f(0.967, 0.976, 0.974), 0.42 * tall);
     let reveal = facadeBand(p.y, 0.5 + height - 0.03, 0.062, aa.y) * windowX;
-    let roofColor = mix(base, stone, 0.48 + 0.3 * tall);
-    let azure = mix(vec3f(0.42, 0.61, 0.76), vec3f(0.68, 0.83, 0.94), t);
-    let teal = mix(vec3f(0.48, 0.66, 0.71), vec3f(0.7, 0.85, 0.86), t);
+    let roofColor = mix(base, mix(stone, wallCool, 0.54), 0.64 + 0.20 * tall);
+    let azure = mix(vec3f(0.35, 0.54, 0.68), vec3f(0.64, 0.81, 0.92), t);
+    let teal = mix(vec3f(0.415, 0.60, 0.64), vec3f(0.69, 0.84, 0.85), t);
     let silver = mix(vec3f(0.61, 0.676, 0.728), wallCool, t);
-    let bronze = mix(vec3f(0.58, 0.57, 0.583), vec3f(0.881, 0.824, 0.775), t);
+    let bronze = mix(vec3f(0.5, 0.546, 0.56), vec3f(0.824, 0.816, 0.793), t);
     let panes = select(select(azure, teal, jade), silver, porcelain);
     let gradient = mix(silver, select(panes, bronze, sandstone), 0.44 + 0.56 * tall);
     let glass = mix(gradient, vec3f(0.96, 0.97, 0.99), 0.38 * reflectance);
@@ -301,7 +317,8 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     let grain = 0.941 + 0.07 * variation + 0.036 * floorSeed;
     let sky = glass * (grain - 0.13 * reveal + highlight + depth);
     let masonry = mix(base, enamel, 0.55 + 0.41 * tall);
-    let facade = mix(masonry, sky, glazing * front * (1.0 - frame));
+    let courses = facadeCourses(uv, aa, vertical, tower) * aboveShop * (1.0 - rim);
+    let facade = mix(masonry, sky, glazing * front * (1.0 - frame)) * (1.0 + courses);
     let far = mix(base, mix(enamel, gradient, 0.52), glassRatio);
     let surface = mix(far, facade, visible * detail) * (0.905 + 0.095 * shade);
     return mix(surface, roofColor, roof);
@@ -324,8 +341,8 @@ fn blockFinish(in: ExtrudedVertexOut, normal: vec3f, base: vec3f, pixel: vec3f) 
     var surface = base;
     if (in.facade.z < 1.5) {
         let warm = smoothstep(0.68, 0.96, seed);
-        let mineral = mix(vec3f(0.68, 0.78, 0.81), vec3f(0.92, 0.70, 0.54), warm);
-        surface = mix(base, mineral, roof * (0.19 + 0.30 * low));
+        let mineral = mix(vec3f(0.68, 0.78, 0.81), vec3f(0.86, 0.78, 0.69), warm);
+        surface = mix(base, mineral, roof * (0.12 + 0.23 * low));
     }
     let reveal = 1.0 - smoothstep(0.15, 1.35, max(pixel.x, pixel.y));
     let along = select(in.local.x, in.local.y, seed > 0.51);
