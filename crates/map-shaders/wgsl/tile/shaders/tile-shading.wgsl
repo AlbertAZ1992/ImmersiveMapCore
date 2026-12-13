@@ -295,17 +295,23 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
     if (mode == 0) {
         return color;
     }
-    // Use the print theme's pigment and paper, including its deposit and lift curves.
-    // Blend two integer frequencies when overzooming the source so the pigment
-    // stays attached to the map while individual pools remain visible up close.
-    let scale = clamp(zoom - 12.45, 0.0, 5.0);
-    let period = i32(exp2(floor(scale))) * 4;
+    // The source print uses 4 pools, 16 deposits and 64 fibres per repeat.
+    // Water runs north to south. Keep the smaller, warped patches on foliage.
+    let foliage = mode == 2;
+    let scale = clamp(zoom - select(13.55, 12.45, foliage), 0.0, 5.0);
+    let period = 4i << u32(floor(scale));
     let t = smoothstep(0.0, 1.0, fract(scale));
-    let drift = vec2f(ecmPigmentNoise(tileUV, 5), ecmPigmentNoise(tileUV.yx, 7));
-    let uv = tileUV + (drift - 0.5) * 0.055;
+    var uv = vec2f(tileUV.x, 1.0 - tileUV.y);
+    var fiber: f32;
+    if (foliage) {
+        let drift = vec2f(ecmPigmentNoise(tileUV, 5), ecmPigmentNoise(tileUV.yx, 7));
+        uv = tileUV + (drift - 0.5) * 0.055;
+        fiber = ecmPigmentNoise(tileUV, 211);
+    } else {
+        fiber = ecmPigmentNoise(uv, 64);
+    }
     let broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
     let pool = mix(ecmPigmentNoise(uv, period * 4), ecmPigmentNoise(uv, period * 8), t);
-    let fiber = ecmPigmentNoise(tileUV, 211);
     let deposit = max(0.0, broad - 0.30) * 0.50 + max(0.0, pool - 0.45) * 0.18;
     let lift = max(0.0, 0.65 - broad) * 0.75;
     var pigment = vec3f(64, 156, 190) / 255.0;
