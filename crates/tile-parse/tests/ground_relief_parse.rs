@@ -195,6 +195,49 @@ fn diagram_walls_keep_the_ground_drawings_at_street_zoom() {
     }
 }
 
+#[test]
+fn figure_fades_only_low_footprints_and_preserves_both_volumes() {
+    use tile_parse::unification::{RUN_LINES_CLASS, scan_ground_runs};
+
+    let bytes = encode_tile("building", &[
+        FeatureSpec {
+            id: 11,
+            geometry: Geometry::Polygon(&[(512, 512), (640, 512), (640, 640), (512, 640)]),
+            tags: &[("class", "building"), ("render_height", "5")],
+        },
+        FeatureSpec {
+            id: 12,
+            geometry: Geometry::Polygon(&[(2048, 512), (2560, 512), (2560, 1024), (2048, 1024)]),
+            tags: &[("class", "building"), ("render_height", "5")],
+        },
+    ]);
+    for (alpha, walls, low_fade) in [(0.96, true, true), (0.96, false, true), (0.72, true, false)] {
+        let mut map = ProtomapsBasemapMapStyle::default();
+        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha];
+        map.theme.features.building_edge_radius = 0.0;
+        map.theme.features.building_extrusion = walls;
+        let style = MapStyleRuntime::new(&AnyMapStyle::new(&map));
+        let decisions = TileLabelDecisions::new(
+            style.style.as_ref(),
+            GlyphCoverage::legacy_atlas_for_tests(),
+            &LabelLanguage::english(),
+            LabelFallbackPolicy::International,
+        );
+        let parser = TileMvtParser::new(style, decisions, options(Some(15), 16, true));
+        let result = parser.parse(TILE, &bytes).expect("mixed district").result;
+        let tile = unify(&result);
+        assert_eq!(tile.extruded.building_anchors.len(), if walls { 2 } else { 0 });
+        let runs = scan_ground_runs(&tile.ground, true);
+        let blended = runs.iter().any(|r| {
+            r.zoom_fade == [13.5, 14.1] && r.flags & RUN_LINES_CLASS != 0
+        });
+        assert_eq!(blended, low_fade);
+        let has_fade = |span| runs.iter().any(|s| s.zoom_fade == span);
+        assert!(has_fade([11.55, 12.55]));
+        assert_eq!(has_fade([13.5, 14.1]), low_fade);
+    }
+}
+
 /// 14.2 fixed point, the extruded vertex's position (`ExtrudedVertexIn.positionScale`).
 const EXTRUDED_POSITION_SCALE: f32 = 4.0;
 const EXTRUDED_VERTEX_STRIDE: usize = 12;

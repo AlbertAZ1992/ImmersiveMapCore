@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use map_style::adaptation::TileLabelDecisions;
 use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
-use map_style::style::{FeatureStyle, LinePass, LinePlacement, MapStyleRuntime};
+use map_style::style::{FeatureStyle, FillStyle, LinePass, LinePlacement, MapStyleRuntime};
 use mvt::GeometryType;
-use mvt::geometry::Polygon;
+use mvt::geometry::{Polygon, shoelace};
 use text_layout::TextLayout;
 
 use crate::buildings::candidate::{BuildingExtrusionCandidate, BuildingRoofLookup};
@@ -35,6 +35,26 @@ use crate::tile::{Tile, quarters};
 use crate::trees::reader::TreeFeatureReader;
 use crate::trees::scatter::Footprint;
 use crate::unification::{BakedStyle, ReadingStageResult, TileArenaMeta, unify, write_arena};
+
+// Retain major halls in district plans even if their height is unknown.
+// Measure each polygon separately, excluding courtyards. At z14 a 150-unit
+// square spans about 19 pixels on a 512-pixel tile. Coarser tiles may merge
+// whole streets, so never promote those aggregates to individual buildings.
+fn plan_key(fill: &FillStyle, ring: &Polygon, z: i32, result: &mut ReadingStageResult) -> u8 {
+    if fill.key != Style::FIGURE_LOW || z < 14 {
+        return fill.key;
+    }
+    let mut area = shoelace(&ring.exterior) as f64;
+    for hole in &ring.interiors {
+        area += shoelace(hole) as f64;
+    }
+    if area < 2.0 * 150.0_f64.powi(2) * 4.0_f64.powi(z - 14) {
+        return fill.key;
+    }
+    let Some(major) = Style::diagram_fill(fill.color, 0.0) else { return fill.key };
+    result.register_style(BakedStyle::from_fill(&major), major.key, LinePlacement::Ground);
+    major.key
+}
 
 /// A parsed tile: the arena the GPU takes as it is, and its metadata.
 pub struct PreparedTile {
@@ -241,11 +261,13 @@ impl TileMvtParser {
                     if fill.draws_among_ground_lines {
                         parsed.make_line_class_fill();
                     }
-                    result.append_ground(parsed, fill.key, LinePlacement::Ground);
+                    let key = plan_key(fill, polygon, tile.z, result);
+                    result.append_ground(parsed, key, LinePlacement::Ground);
                 }
             }
             FeatureStyle::Extrusion(extrusion) => {
-                let ground = match Style::diagram_fill(extrusion.color, extrusion.edge_radius) {
+                let plan = Style::extrusion_plan(extrusion);
+                let ground = match plan {
                     Some(fill) => {
                         crate::water_shore::append_polygon_edges(
                             &fill, &polygons, tile, &self.options, result,
@@ -274,7 +296,13 @@ impl TileMvtParser {
                         candidates.push(c);
                     }
                     if footprint {
-                        result.append_ground(geometry.parsed, extrusion.key, LinePlacement::Ground);
+                        let mut parsed = geometry.parsed;
+                        let mut key = extrusion.key;
+                        if let Some(fill) = &plan && fill.draws_among_ground_lines {
+                            parsed.make_line_class_fill();
+                            key = plan_key(fill, polygon, tile.z, result);
+                        }
+                        result.append_ground(parsed, key, LinePlacement::Ground);
                     }
                     let Some(info) = info.filter(|_| keeps_quarters) else { continue };
                     // A tile kept by quarters cuts each volume at the quarters' edges.

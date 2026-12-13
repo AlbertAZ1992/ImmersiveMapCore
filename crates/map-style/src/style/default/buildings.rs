@@ -12,6 +12,7 @@ impl ProtomapsBasemapDefaultMapStyle {
     pub const BLUEPRINT_FILL: u8 = 60;
     pub const BLUEPRINT_EDGE: u8 = 61;
     const FIGURE_FILL: u8 = 62;
+    pub const FIGURE_LOW: u8 = 63;
 
     // Compare sends the print palette's alpha and square corners for its two
     // diagram styles. Keep these footprints independent of land-use colours.
@@ -33,6 +34,24 @@ impl ProtomapsBasemapDefaultMapStyle {
         })
     }
 
+    pub fn extrusion_plan(style: &ExtrusionStyle) -> Option<FillStyle> {
+        let fill = Self::diagram_fill(style.color, style.edge_radius)?;
+        Some(Self::scale_plan(fill, style.key == Self::FIGURE_LOW))
+    }
+
+    // At district scale, five-metre footprints (including the common source
+    // default) can fill entire blocks. Bring them back before walls rise.
+    fn scale_plan(mut fill: FillStyle, low: bool) -> FillStyle {
+        if low && fill.key == Self::FIGURE_FILL {
+            fill.key = Self::FIGURE_LOW;
+            fill.zoom_fade = ZoomFade::fade_in(13.5, 14.1);
+            // A flattened ground mesh is opaque and cuts the paper away.
+            // The blended line pass lets the low ink fade over intact paper.
+            fill.draws_among_ground_lines = true;
+        }
+        fill
+    }
+
     /// The height, in metres, of a building the tile states no height for.
     /// The basemap leaves `height` out when the source tags neither a height
     /// nor a storey count, which is common for low buildings, and without a
@@ -45,18 +64,17 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// of z12 and z13 draw too, flat or raised as the engine's building
     /// coverage decides.
     pub fn building_style(&self, facts: &FeatureFacts<'_>, kind_detail: Option<&str>) -> FeatureStyle {
-        if facts.building().is_none() {
+        let Some(building) = facts.building() else {
             return FeatureStyle::Hidden;
-        }
+        };
         let features = &self.theme.features;
         if features.building_fill_color[3] <= 0.0 {
             return FeatureStyle::Hidden;
         }
+        let plan = Self::diagram_fill(features.building_fill_color, features.building_edge_radius)
+            .map(|fill| Self::scale_plan(fill, building.height_metres.is_none_or(|h| h <= 5.0)));
         if !features.building_extrusion {
-            if let Some(fill) = Self::diagram_fill(
-                features.building_fill_color,
-                features.building_edge_radius,
-            ) {
+            if let Some(fill) = plan {
                 return FeatureStyle::Fill(fill);
             }
             let layers = &self.theme.layers;
@@ -109,12 +127,17 @@ impl ProtomapsBasemapDefaultMapStyle {
                 ..FillStyle::new(40, features.building_fill_color)
             });
         }
+        let key = if plan.is_some_and(|p| p.key == Self::FIGURE_LOW) {
+            Self::FIGURE_LOW
+        } else {
+            40
+        };
         FeatureStyle::Extrusion(ExtrusionStyle {
             height_scale: 8.0 * features.building_height_scale.max(0.0),
             anchor_zoom: 16,
             fallback_height: features.building_fallback_height.max(0.0),
             edge_radius: features.building_edge_radius,
-            ..ExtrusionStyle::new(40, features.building_fill_color)
+            ..ExtrusionStyle::new(key, features.building_fill_color)
         })
     }
 }
