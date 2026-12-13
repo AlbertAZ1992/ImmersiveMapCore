@@ -204,11 +204,17 @@ fn house_roofs_require_facades_and_respect_the_recorded_use_and_roof() {
     assert_ne!(id, style.cache_fingerprint());
     let key = |p: &[(&str, Value<'_>)]| style_of(&style, "building", p, 14, shape).key();
     assert_eq!(key(&[]), house);
-    assert_eq!(key(&[("class", s("house")), ("roof_shape", s("hipped"))]), house);
-    assert_ne!(key(&[("roof:shape", s("flat"))]), house);
-    assert_ne!(key(&[("roof_shape", s("dome"))]), house);
-    assert_ne!(key(&[("class", s("warehouse"))]), house);
+    type Style = ProtomapsBasemapDefaultMapStyle;
+    assert_eq!(key(&[("roof_shape", s("hipped"))]), Style::HIPPED);
+    assert_eq!(key(&[("roof:shape", s("gabled"))]), Style::GABLED);
+    assert_eq!(key(&[("roof:shape", s("flat"))]), 40);
+    assert_eq!(key(&[("roof_shape", s("dome"))]), 40);
+    assert_eq!(key(&[("class", s("warehouse"))]), 40);
+    assert_eq!(key(&[("subtype", s("industrial"))]), 40);
+    assert_eq!(key(&[("building", s("school"))]), 40);
     assert_ne!(key(&[("underground", b(true))]), house);
+    let props = [("kind", s("building")), ("kind_detail", s("house"))];
+    assert_eq!(style_of(&style, "buildings", &props, 14, shape).key(), house);
 }
 
 #[test]

@@ -14,6 +14,8 @@ impl ProtomapsBasemapDefaultMapStyle {
     const FIGURE_FILL: u8 = 62;
     pub const FIGURE_LOW: u8 = 63;
     pub const HOUSE: u8 = 64;
+    pub const GABLED: u8 = 65;
+    pub const HIPPED: u8 = 66;
 
     // Compare opts in via a subpixel ground alpha. The ordinary wall
     // colour, the print styles and the style-file format stay independent.
@@ -32,19 +34,26 @@ impl ProtomapsBasemapDefaultMapStyle {
         if !self.house_roofs() {
             return style;
         }
+        let usage = kind.or_else(|| props.str("building")).or_else(|| props.str("subtype"));
         let shape = props.str("roof_shape").or_else(|| props.str("roof:shape"));
-        if shape.is_some_and(|s| s != "hipped") {
-            return style;
+        let key = match shape {
+            Some("hipped") => Self::HIPPED,
+            Some("gabled") => Self::GABLED,
+            Some(_) => return style,
+            None => Self::HOUSE,
+        };
+        if Self::housing(usage) && let FeatureStyle::Extrusion(walls) = &mut style {
+            walls.key = key;
         }
-        let housing = match kind {
+        style
+    }
+
+    fn housing(usage: Option<&str>) -> bool {
+        match usage {
             None | Some("building" | "yes" | "house" | "residential" | "detached"
                 | "semidetached_house" | "terrace" | "bungalow") => true,
             Some(_) => false,
-        };
-        if housing && let FeatureStyle::Extrusion(walls) = &mut style {
-            walls.key = Self::HOUSE;
         }
-        style
     }
 
     // Compare sends the print palette's alpha and square corners for its two

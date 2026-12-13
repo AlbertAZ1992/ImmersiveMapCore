@@ -200,7 +200,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 if data.geometry == FeatureGeometry::Point {
                     return self.address_label_style(data.facts);
                 }
-                self.building_style(data.facts, kind_detail)
+                self.district_building(data.facts, kind_detail, props)
             }
             "building" => {
                 if data.geometry != FeatureGeometry::Polygon {
@@ -349,7 +349,7 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
             .wrapping_add(Self::IMPLEMENTATION_REVISION)
             .wrapping_add(u32::from(raised_print))
             .wrapping_add(2 * u32::from(figure))
-            .wrapping_add(4 * u32::from(self.house_roofs()))
+            .wrapping_add(8 * u32::from(self.house_roofs()))
     }
 
     /// The land, the water and the ice of the theme, where no tile paints.
