@@ -335,7 +335,8 @@ fn tileFragment(in: VertexOut) -> @location(0) vec4f {
         }
         rgb = ecmShadeWater3D(rgb, in, sunDir, waterPixel);
     }
-    let shaded = rgb * tileShadowMultiplier(in);
+    let daylight = select(groundCloudLight(groundFog), 1.0, isWater);
+    let shaded = rgb * tileShadowMultiplier(in) * daylight;
     return vec4f(applyGroundFog(shaded, in.worldPos, groundFog), color.a);
 }
 
@@ -361,6 +362,6 @@ fn tileRoadFragment(in: VertexOut) -> @location(0) vec4f {
     } else {
         color.a = 1.0;
     }
-    let shaded = color.rgb * tileShadowMultiplier(in);
+    let shaded = color.rgb * tileShadowMultiplier(in) * groundCloudLight(groundFog);
     return vec4f(applyGroundFog(shaded, in.worldPos, groundFog), color.a);
 }

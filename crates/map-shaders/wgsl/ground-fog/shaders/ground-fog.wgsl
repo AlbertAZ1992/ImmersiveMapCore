@@ -29,8 +29,14 @@ struct GroundFog {
     /// the line, of the horizon's glow (0 with no sky painted).
     skyColorAndGradient: vec4f,
     /// The softness of the start in meters, the altitude of the plane the
-    /// ground is drawn from, the altitude the density is stated at, padding.
+    /// ground is drawn from, the density datum and the optional cloud shade.
     startSoftness: vec4f,
+}
+
+// Attenuate daylight beneath the clouds before adding aerial perspective.
+// Other clients leave the last lane zero, preserving the previous lighting.
+fn groundCloudLight(fog: GroundFog) -> f32 {
+    return 1.0 - saturate(fog.startSoftness.w) * fog.parameters.w;
 }
 
 /// How much of the fog lies between the eye and a point, 0 to 1: one minus
