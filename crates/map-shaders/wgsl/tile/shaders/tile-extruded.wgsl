@@ -372,6 +372,11 @@ fn tileExtrudedFragment(in: ExtrudedVertexOut) -> @location(0) vec4f {
         let f = FacadeSample(in.local, in.facade.x, in.facade.y, in.facade.z, normal, footprint, view);
         finish = blockFinish(in, normal, facadeFinish(f, in.color), footprint);
         cue = mix(1.0, appliedCue, select(0.72, 0.35, in.facade.z > 1.5));
+        // Keep the two pitches legible without drawing outlines along the ridge.
+        if (in.facade.x <= 12.1 && normal.z > 0.70 && normal.z < 0.998) {
+            let aspect = dot(normal.xy, shadow.lightDirection.xy);
+            finish *= 0.92 + clamp(aspect * 0.38, -0.14, 0.10);
+        }
     }
     let color = finish * cue * shadowColorMultiplier(shadow, shadowFactor);
     return vec4f(applyGroundFog(color, in.worldPosition, buildingFog), 1.0);

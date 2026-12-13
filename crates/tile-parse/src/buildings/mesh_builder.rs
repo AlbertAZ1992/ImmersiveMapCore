@@ -13,6 +13,9 @@ use crate::parse_polygon::ClipSquare;
 use crate::parsed_polygon::ParsedPolygon;
 use crate::tile::quarters;
 
+mod house;
+pub(super) use house::HouseScale;
+
 /// One building's extruded vertex before unification.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParsedExtrudedVertex {

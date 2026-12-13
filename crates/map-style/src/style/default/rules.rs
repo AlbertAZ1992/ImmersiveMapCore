@@ -212,7 +212,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 {
                     return FeatureStyle::Hidden;
                 }
-                self.building_style(data.facts, subclass.or(class))
+                self.district_building(data.facts, subclass.or(class), props)
             }
             "housenumber" => self.address_label_style(data.facts),
             "roads" => {
@@ -349,6 +349,7 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
             .wrapping_add(Self::IMPLEMENTATION_REVISION)
             .wrapping_add(u32::from(raised_print))
             .wrapping_add(2 * u32::from(figure))
+            .wrapping_add(4 * u32::from(self.house_roofs()))
     }
 
     /// The land, the water and the ice of the theme, where no tile paints.

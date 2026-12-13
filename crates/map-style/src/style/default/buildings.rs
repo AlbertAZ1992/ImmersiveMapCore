@@ -4,7 +4,7 @@
 //! The buildings: extruded from the heights the schema reading states, or,
 //! with the theme's extrusion off, the footprints as flat fills.
 
-use crate::schema::FeatureFacts;
+use crate::schema::{FeatureFacts, FeatureProperties};
 use crate::style::default::ProtomapsBasemapDefaultMapStyle;
 use crate::style::{ExtrusionStyle, FeatureStyle, FillStyle, ZoomFade};
 
@@ -13,6 +13,39 @@ impl ProtomapsBasemapDefaultMapStyle {
     pub const BLUEPRINT_EDGE: u8 = 61;
     const FIGURE_FILL: u8 = 62;
     pub const FIGURE_LOW: u8 = 63;
+    pub const HOUSE: u8 = 64;
+
+    // Compare opts in via a subpixel ground alpha. The ordinary wall
+    // colour, the print styles and the style-file format stay independent.
+    pub(super) fn house_roofs(&self) -> bool {
+        let f = &self.theme.features;
+        f.building_extrusion && (f.building_fill_color[3] - 0.0015).abs() < 0.00005
+    }
+
+    pub(super) fn district_building(
+        &self,
+        facts: &FeatureFacts<'_>,
+        kind: Option<&str>,
+        props: &FeatureProperties<'_, '_>,
+    ) -> FeatureStyle {
+        let mut style = self.building_style(facts, kind);
+        if !self.house_roofs() {
+            return style;
+        }
+        let shape = props.str("roof_shape").or_else(|| props.str("roof:shape"));
+        if shape.is_some_and(|s| s != "hipped") {
+            return style;
+        }
+        let housing = match kind {
+            None | Some("building" | "yes" | "house" | "residential" | "detached"
+                | "semidetached_house" | "terrace" | "bungalow") => true,
+            Some(_) => false,
+        };
+        if housing && let FeatureStyle::Extrusion(walls) = &mut style {
+            walls.key = Self::HOUSE;
+        }
+        style
+    }
 
     // Compare sends the print palette's alpha and square corners for its two
     // diagram styles. Keep these footprints independent of land-use colours.

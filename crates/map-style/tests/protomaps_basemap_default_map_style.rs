@@ -193,6 +193,25 @@ fn landcover_and_landuse_keep_apart_on_the_tiles_they_share() {
 }
 
 #[test]
+fn house_roofs_require_facades_and_respect_the_recorded_use_and_roof() {
+    let mut style = default_style();
+    style.theme.features.building_extrusion = true;
+    let id = style.cache_fingerprint();
+    let house = ProtomapsBasemapDefaultMapStyle::HOUSE;
+    let shape = FeatureGeometry::Polygon;
+    assert_ne!(style_of(&style, "building", &[], 14, shape).key(), house);
+    style.theme.features.building_fill_color[3] = 0.0015;
+    assert_ne!(id, style.cache_fingerprint());
+    let key = |p: &[(&str, Value<'_>)]| style_of(&style, "building", p, 14, shape).key();
+    assert_eq!(key(&[]), house);
+    assert_eq!(key(&[("class", s("house")), ("roof_shape", s("hipped"))]), house);
+    assert_ne!(key(&[("roof:shape", s("flat"))]), house);
+    assert_ne!(key(&[("roof_shape", s("dome"))]), house);
+    assert_ne!(key(&[("class", s("warehouse"))]), house);
+    assert_ne!(key(&[("underground", b(true))]), house);
+}
+
+#[test]
 fn mountain_reserves_sit_under_rock_and_ice_without_the_industrial_tint() {
     let style = default_style();
     let area = |layer, class| {

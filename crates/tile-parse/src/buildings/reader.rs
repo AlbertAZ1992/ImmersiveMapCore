@@ -14,7 +14,7 @@ use mvt::geometry::Polygon;
 
 use super::candidate::{BuildingExtrusionCandidate, FootprintSignature};
 use super::{mesh_builder, resolver};
-use crate::coordinate_space::{TILE_EXTENT, render_points};
+use crate::coordinate_space::render_points;
 use crate::options::TileParseOptions;
 use crate::parse_polygon::ParsedGeometry;
 use crate::reading::PreparedLayer;
@@ -132,14 +132,20 @@ impl BuildingFeatureReader {
     /// After the whole tile is read: resolves the candidates and builds a
     /// mesh for each survivor. Returns the survivors, the volumes the tile
     /// draws. A tile kept by quarters resolves quarter by quarter.
-    pub fn append_extruded_meshes(&self, candidates: &[BuildingExtrusionCandidate], result: &mut ReadingStageResult) -> Vec<BuildingExtrusionCandidate> {
+    pub fn append_extruded_meshes(
+        &self,
+        candidates: &[BuildingExtrusionCandidate],
+        result: &mut ReadingStageResult,
+        tile: Tile,
+    ) -> Vec<BuildingExtrusionCandidate> {
         let resolved: Vec<BuildingExtrusionCandidate> = if candidates.iter().any(|c| c.quarter.is_some()) {
             (0..quarters::COUNT).flat_map(|q| resolver::resolve_exterior(candidates.iter().filter(|c| c.quarter == Some(q)).cloned().collect())).collect()
         } else {
             resolver::resolve_exterior(candidates.to_vec())
         };
+        let scale = mesh_builder::HouseScale::new(tile);
         for c in &resolved {
-            if let Some(mut mesh) = mesh_builder::build(&c.clipped_exterior, &c.clipped_interiors, &c.roof, c.base_height, c.top_height, c.edge_radius, TILE_EXTENT, c.quarter) {
+            if let Some(mut mesh) = scale.mesh(c) {
                 mesh.building_id = c.building_id;
                 mesh.quarter = c.quarter;
                 result.extruded_by_style.entry(c.style_key).or_default().push(mesh);

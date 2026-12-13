@@ -199,7 +199,7 @@ impl TileMvtParser {
         r.ground.finish(tile, self.options.add_test_borders, &mut result);
         result.keeps_quarters = self.options.keeps_quarters(tile.z);
         // Only once every layer is read: an outline can come after its parts.
-        let volumes = r.buildings.append_extruded_meshes(&candidates, &mut result);
+        let volumes = r.buildings.append_extruded_meshes(&candidates, &mut result, tile);
         // Every building's own top by id, before the resolver clamps or drops
         // volumes: what a label naming that building rises to.
         let mut tops: HashMap<u64, f32> = HashMap::new();
