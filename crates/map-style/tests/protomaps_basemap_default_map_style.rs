@@ -192,6 +192,27 @@ fn landcover_and_landuse_keep_apart_on_the_tiles_they_share() {
     assert_eq!(color(&kind(&style, "landuse", "brownfield", 12)), colors.industrial);
 }
 
+#[test]
+fn mountain_reserves_sit_under_rock_and_ice_without_the_industrial_tint() {
+    let style = default_style();
+    let area = |layer, class| {
+        style_of(&style, layer, &[("class", s(class))], 12, FeatureGeometry::Polygon)
+    };
+    let protected = kind(&style, "landuse", "protected_area", 12);
+    let industrial = area("landuse", "industrial");
+    assert_eq!(color(&industrial), style.theme.layers.industrial);
+    assert_eq!(color(&area("park", "park")), style.theme.layers.park);
+    for class in ["national_park", "wilderness_preserve", "forest_reserve", "sustainable"] {
+        let reserve = area("park", class);
+        assert_eq!(reserve.key(), protected.key());
+        assert_eq!(color(&reserve), color(&protected));
+        assert_ne!(color(&reserve), color(&industrial));
+        for surface in ["rock", "ice", "wood"] {
+            assert!(reserve.key() < area("landcover", surface).key());
+        }
+    }
+}
+
 /// A bridge's deck ships as a `pedestrian` area. It draws among the ground
 /// lines, over the water, the waterway lines and the ferry routes, in the
 /// land tone, on every tile that ships it.

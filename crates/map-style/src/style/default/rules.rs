@@ -29,7 +29,7 @@ pub struct ProtomapsBasemapDefaultMapStyle {
 }
 
 impl ProtomapsBasemapDefaultMapStyle {
-    pub const IMPLEMENTATION_REVISION: u32 = 31;
+    pub const IMPLEMENTATION_REVISION: u32 = 32;
 
     /// The style draws what the tile carries and adds no zoom gate of its
     /// own: the basemap already thins every layer per tile level, so a
@@ -144,7 +144,12 @@ impl ProtomapsBasemapDefaultMapStyle {
                     return FeatureStyle::Hidden;
                 }
                 match class.or(subclass) {
-                    Some("national_park" | "nature_reserve") => self.landuse_style(Some("protected_area"), z),
+                    // These boundaries can span whole mountains. Keep them
+                    // below actual rock, glacier and vegetation polygons.
+                    Some(
+                        "national_park" | "nature_reserve" | "wilderness_preserve"
+                        | "forest_reserve" | "sustainable",
+                    ) => self.landuse_style(Some("protected_area"), z),
                     _ if !self.overview_paints_land(z) => self.landuse_style(class.or(subclass).or(Some("park")), z),
                     _ => FeatureStyle::Hidden,
                 }
