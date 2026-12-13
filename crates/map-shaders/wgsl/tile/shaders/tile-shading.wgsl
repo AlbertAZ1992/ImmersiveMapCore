@@ -227,6 +227,27 @@ fn ecmPigmentHash(x: i32, y: i32, period: i32) -> f32 {
     return fract(sin(mx * 127.1 + my * 311.7) * 43758.5453);
 }
 
+// The 4x4 lattice of waterPigmentPattern, evaluated in double precision.
+// fract(sin(dot(p, seed)) * 43758.5453) in f32 shifts the lightest blooms
+// between GPUs. Repeat the original lattice at each octave of the map.
+const ecmPrintPools = array<vec4f, 4>(
+    vec4f(0.0000000, 0.3256114, 0.8090397, 0.7261770),
+    vec4f(0.8193117, 0.1046824, 0.8001071, 0.6297022),
+    vec4f(0.0861478, 0.4828785, 0.7799698, 0.7386827),
+    vec4f(0.5974170, 0.3226639, 0.7580990, 0.5090971),
+);
+
+fn ecmPrintPool(uv: vec2f, period: i32) -> f32 {
+    let p = uv * f32(period);
+    let a = vec2i(floor(p)) & vec2i(3);
+    let b = (a + vec2i(1)) & vec2i(3);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let north = mix(ecmPrintPools[a.y][a.x], ecmPrintPools[a.y][b.x], u.x);
+    let south = mix(ecmPrintPools[b.y][a.x], ecmPrintPools[b.y][b.x], u.x);
+    return mix(north, south, u.y);
+}
+
 fn ecmPigmentNoise(uv: vec2f, period: i32) -> f32 {
     let pf = f32(period);
     let p = uv * pf;
@@ -298,19 +319,21 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
     // The source print uses 4 pools, 16 deposits and 64 fibres per repeat.
     // Water runs north to south. Keep the smaller, warped patches on foliage.
     let foliage = mode == 2;
-    let scale = clamp(zoom - select(13.55, 12.45, foliage), 0.0, 5.0);
+    let scale = clamp(zoom - select(13.05, 12.45, foliage), 0.0, 5.0);
     let period = 4i << u32(floor(scale));
     let t = smoothstep(0.0, 1.0, fract(scale));
     var uv = vec2f(tileUV.x, 1.0 - tileUV.y);
+    var broad: f32;
     var fiber: f32;
     if (foliage) {
         let drift = vec2f(ecmPigmentNoise(tileUV, 5), ecmPigmentNoise(tileUV.yx, 7));
         uv = tileUV + (drift - 0.5) * 0.055;
+        broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
         fiber = ecmPigmentNoise(tileUV, 211);
     } else {
+        broad = mix(ecmPrintPool(uv, period), ecmPrintPool(uv, period * 2), t);
         fiber = ecmPigmentNoise(uv, 64);
     }
-    let broad = mix(ecmPigmentNoise(uv, period), ecmPigmentNoise(uv, period * 2), t);
     let pool = mix(ecmPigmentNoise(uv, period * 4), ecmPigmentNoise(uv, period * 8), t);
     let deposit = max(0.0, broad - 0.30) * 0.50 + max(0.0, pool - 0.45) * 0.18;
     let lift = max(0.0, 0.65 - broad) * 0.75;
@@ -327,7 +350,10 @@ fn ecmApplyWatercolorFill(color: vec4f, tileUV: vec2f, zoom: f32) -> vec4f {
     let ambient = smoothstep(0.09, 0.62, color.g);
     pigment = mix(color.rgb * vec3f(0.7, 0.83, 0.91), pigment, ambient);
     paper = mix(color.rgb * 1.28, paper, ambient);
-    let painted = mix(color.rgb, pigment, deposit);
+    // The paper lift is followed by terrain illumination and distance fog.
+    // Keep a transparent underwash in daylight so the lake retains its hue.
+    let underwash = select(select(0.19, 0.11, mode == 3), 0.0, foliage) * ambient;
+    let painted = mix(color.rgb, pigment, deposit + underwash);
     let lifted = mix(painted, paper, lift) + vec3f((fiber - 0.5) * (3.0 / 255.0) * ambient);
     let opacity = select(0.92, 0.94, mode == 3);
     return vec4f(saturate(mix(color.rgb, lifted, select(opacity, 0.72, mode == 2))), 1.0);
