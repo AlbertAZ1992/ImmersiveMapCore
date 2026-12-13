@@ -225,13 +225,9 @@ fn the_theme_reads_and_writes_json() {
     assert_eq!(back, night);
     assert_eq!(back.cache_fingerprint(), night.cache_fingerprint());
 
-    let partial: ProtomapsBasemapTheme = serde_json::from_str(
+    // A theme is whole: one that leaves a value out is refused, with nothing to fill it in from.
+    let partial = serde_json::from_str::<ProtomapsBasemapTheme>(
         r#"{"layers": {"water": [0.2, 0.4, 0.8, 1]}, "labelOpacity": {"pois": {"14": 0.6, "16": 1}}}"#,
-    )
-    .unwrap();
-    let expected = support::day_theme().apply(|theme| theme.layers.water = [0.2, 0.4, 0.8, 1.0]);
-    assert_eq!(partial.layers, expected.layers);
-    assert_eq!(partial.labels, expected.labels);
-    assert_eq!(partial.label_opacity.pois.value(15.0), 0.8);
-    assert_eq!(partial.label_opacity.names.value(15.0), 1.0);
+    );
+    assert!(partial.is_err());
 }

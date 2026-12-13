@@ -301,8 +301,8 @@ fn the_runtime_context_materializes_the_style_outside_the_renderer() {
     assert_eq!(runtime.style.cache_fingerprint(), 42);
     assert_eq!(runtime.style_id, "runtime-context-style");
     assert_eq!(runtime.base_colors.map, [0.1, 0.2, 0.3, 1.0]);
-    // The default looks of a style that states none are the built-in theme's.
-    assert_eq!(runtime.hillshade, day_theme().hillshade);
+    // The looks are the style's own: this one shades no relief.
+    assert_eq!(runtime.hillshade, map_style::style::Hillshade::none());
     assert_eq!(runtime.debug_border_style().color, ColorId::DEBUG_BORDER);
     assert_eq!(runtime.palette.get(ColorId::DEBUG_BORDER).color, [1.0, 0.0, 0.0, 1.0]);
 }
@@ -496,6 +496,8 @@ fn the_tree_styles_hold_their_values_to_their_ranges() {
     assert_eq!(tree.maximum_height_metres, 5.0);
     assert_eq!(tree.road_clearance_metres, 0.0);
     let parsed: map_style::style::TreeFillStyle =
-        serde_json::from_str(r#"{"spacingMetres": 0.1, "minimumHeightMetres": 5, "maximumHeightMetres": 2}"#).unwrap();
+        serde_json::from_str(r#"{"spacingMetres": 0.1, "minimumHeightMetres": 5, "maximumHeightMetres": 2, "roadClearanceMetres": 3}"#).unwrap();
     assert_eq!(parsed, map_style::style::TreeFillStyle::new(0.1, 5.0..=2.0, 3.0));
+    // Every value is stated: one left out is refused.
+    assert!(serde_json::from_str::<map_style::style::TreeFillStyle>(r#"{"spacingMetres": 0.1, "minimumHeightMetres": 5, "maximumHeightMetres": 2}"#).is_err());
 }
