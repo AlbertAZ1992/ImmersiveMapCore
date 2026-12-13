@@ -188,7 +188,17 @@ fn streetFront(f: FacadeSample, base: vec3f) -> vec3f {
         let warm = mix(vec3f(0.99, 0.69, 0.36), vec3f(1.0, 0.9, 0.68), f.seed);
         pane = mix(wall * 0.74, warm, lit * select(0.51, 0.18, workshop));
     }
-    return mix(base, mix(wall, pane, panes), visible);
+    // The lintel casts a shallow shadow inside the opening. Keep the raised
+    // sill off doorways and let the moulding fade before the window itself.
+    let detail = 1.0 - smoothstep(0.025, 0.105, max(aa.x, aa.y));
+    let head = facadeBand(z, 0.714, 0.034, aa.y) * panes;
+    let sillLip = facadeBand(z, sill - 0.025, 0.024, aa.y) * paneX;
+    let ledge = select(sillLip, 0.0, entrance || shop);
+    let transom = facadeBand(z, 0.595, 0.018, aa.y) * panes;
+    let rail = select(0.0, transom, shop || entrance);
+    let face = mix(wall, pane, panes);
+    let depth = (0.115 * ledge - 0.17 * head - 0.26 * rail) * detail;
+    return mix(base, face * (1.0 + depth), visible);
 }
 
 // Recess the window head on masonry. On curtain walls, a fine vertical fin

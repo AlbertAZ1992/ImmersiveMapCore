@@ -19,7 +19,7 @@ enum Roof {
 
 impl Roof {
     fn from_key(key: u8) -> Option<Self> {
-        match key {
+        match Style::roof_key(key) {
             Style::HOUSE => Some(Self::Automatic),
             Style::GABLED => Some(Self::Gabled),
             Style::HIPPED => Some(Self::Hipped),

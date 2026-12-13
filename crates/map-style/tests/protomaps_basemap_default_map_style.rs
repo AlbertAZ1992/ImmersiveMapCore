@@ -218,6 +218,34 @@ fn house_roofs_require_facades_and_respect_the_recorded_use_and_roof() {
 }
 
 #[test]
+fn facade_tints_respect_the_roof_and_stay_out_of_print_views() {
+    let mut style = default_style();
+    style.theme.features.building_extrusion = true;
+    style.theme.features.building_fill_color = [0.8, 0.85, 0.9, 0.0015];
+    type Style = ProtomapsBasemapDefaultMapStyle;
+    let sample = |style: &Style, key: &str, value: &'static str| {
+        let tags = [("roof_shape", s("hipped")), (key, s(value))];
+        let result = style_of(style, "building", &tags, 14, FeatureGeometry::Polygon);
+        let FeatureStyle::Extrusion(walls) = result else { panic!("missing walls") };
+        walls
+    };
+    let brick = sample(&style, "building:material", "brick");
+    let glass = sample(&style, "facade_material", "glass");
+    let unknown = sample(&style, "facade_material", "unknown");
+    assert_ne!(brick.key, glass.key);
+    assert!(brick.color[2] < glass.color[2]);
+    assert!(glass.color[0] < brick.color[0]);
+    assert_eq!(brick.color[3], 0.0015);
+    assert_eq!(unknown.color, style.theme.features.building_fill_color);
+    assert_eq!(Style::roof_key(brick.key), Style::HIPPED);
+    assert_eq!(Style::roof_key(glass.key), Style::HIPPED);
+    style.theme.features.building_fill_color[3] = 0.001;
+    let print = sample(&style, "facade_material", "brick");
+    assert_eq!(print.color, style.theme.features.building_fill_color);
+    assert_eq!(print.key, 40);
+}
+
+#[test]
 fn mountain_reserves_sit_under_rock_and_ice_without_the_industrial_tint() {
     let style = default_style();
     let area = |layer, class| {

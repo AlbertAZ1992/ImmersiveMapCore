@@ -17,6 +17,35 @@ impl ProtomapsBasemapDefaultMapStyle {
     pub const GABLED: u8 = 65;
     pub const HIPPED: u8 = 66;
 
+    // Four independent paint buckets per finish. The low two bits preserve
+    // the mesh choice when a tile contains several materials and roof forms.
+    const MATERIAL_START: u8 = 128;
+    const ROOF_KEYS: [u8; 4] = [40, Self::HOUSE, Self::GABLED, Self::HIPPED];
+
+    pub fn roof_key(key: u8) -> u8 {
+        if (Self::MATERIAL_START..Self::MATERIAL_START + 16).contains(&key) {
+            return Self::ROOF_KEYS[usize::from(key % 4)];
+        }
+        key
+    }
+
+    fn facade_tint(walls: &mut ExtrusionStyle, material: &str) {
+        let (bucket, tint) = match material {
+            "brick" | "clay" => (0, [1.0, 0.91, 0.86]),
+            "glass" => (1, [0.84, 0.96, 1.0]),
+            "wood" | "timber" => (2, [0.94, 0.87, 0.78]),
+            "stone" | "limestone" => (3, [0.98, 0.96, 0.91]),
+            _ => return,
+        };
+        let Some(shape) = Self::ROOF_KEYS.iter().position(|key| *key == walls.key) else {
+            return;
+        };
+        walls.key = Self::MATERIAL_START + 4 * bucket + shape as u8;
+        for (channel, gain) in tint.into_iter().enumerate() {
+            walls.color[channel] *= gain;
+        }
+    }
+
     // Compare opts in via a subpixel ground alpha. The ordinary wall
     // colour, the print styles and the style-file format stay independent.
     pub(super) fn house_roofs(&self) -> bool {
@@ -36,14 +65,20 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
         let usage = kind.or_else(|| props.str("building")).or_else(|| props.str("subtype"));
         let shape = props.str("roof_shape").or_else(|| props.str("roof:shape"));
-        let key = match shape {
-            Some("hipped") => Self::HIPPED,
-            Some("gabled") => Self::GABLED,
-            Some(_) => return style,
-            None => Self::HOUSE,
+        let FeatureStyle::Extrusion(walls) = &mut style else {
+            return style;
         };
-        if Self::housing(usage) && let FeatureStyle::Extrusion(walls) = &mut style {
-            walls.key = key;
+        if Self::housing(usage) {
+            walls.key = match shape {
+                Some("hipped") => Self::HIPPED,
+                Some("gabled") => Self::GABLED,
+                Some(_) => walls.key,
+                None => Self::HOUSE,
+            };
+        }
+        let finish = props.str("facade_material").or_else(|| props.str("building:material"));
+        if let Some(material) = finish {
+            Self::facade_tint(walls, material);
         }
         style
     }
