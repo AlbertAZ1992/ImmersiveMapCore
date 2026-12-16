@@ -349,7 +349,8 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
             .wrapping_add(Self::IMPLEMENTATION_REVISION)
             .wrapping_add(u32::from(raised_print))
             .wrapping_add(2 * u32::from(figure))
-            .wrapping_add(8 * u32::from(self.house_roofs()))
+            // Only facade tiles carry the revised roof and material keys.
+            .wrapping_add(16 * u32::from(self.house_roofs()))
     }
 
     /// The land, the water and the ice of the theme, where no tile paints.

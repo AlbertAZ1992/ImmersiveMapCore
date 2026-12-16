@@ -218,6 +218,37 @@ fn house_roofs_require_facades_and_respect_the_recorded_use_and_roof() {
 }
 
 #[test]
+fn material_and_recorded_roof_have_independent_keys() {
+    type Style = ProtomapsBasemapDefaultMapStyle;
+    let mut style = default_style();
+    style.theme.features.building_extrusion = true;
+    style.theme.features.building_fill_color[3] = 0.0015;
+    let mut keys = std::collections::HashSet::new();
+    for (shape, expected) in [
+        ("flat", 40),
+        ("gabled", Style::GABLED),
+        ("hipped", Style::HIPPED),
+        ("gambrel", Style::GAMBREL),
+        ("mansard", Style::MANSARD),
+        ("pyramidal", Style::PYRAMIDAL),
+    ] {
+        for finish in ["brick", "wood", "stone", "glass", "unknown"] {
+            let props = [("roof_shape", s(shape)), ("facade_material", s(finish))];
+            let key = style_of(&style, "building", &props, 14, FeatureGeometry::Polygon).key();
+            assert_eq!(Style::roof_key(key), expected, "{shape} / {finish}");
+            assert!(keys.insert(key));
+        }
+    }
+    let key = |p: &[(&str, Value<'_>)]| {
+        style_of(&style, "building", p, 14, FeatureGeometry::Polygon).key()
+    };
+    assert_eq!(key(&[("class", s("apartments"))]), 40);
+    let apartments = [("class", s("apartments")), ("roof:shape", s("mansard"))];
+    assert_eq!(key(&apartments), Style::MANSARD);
+    assert_eq!(key(&[("class", s("office")), ("roof_shape", s("gambrel"))]), 40);
+}
+
+#[test]
 fn facade_tints_respect_the_roof_and_stay_out_of_print_views() {
     let mut style = default_style();
     style.theme.features.building_extrusion = true;

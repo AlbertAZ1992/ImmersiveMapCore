@@ -16,15 +16,22 @@ impl ProtomapsBasemapDefaultMapStyle {
     pub const HOUSE: u8 = 64;
     pub const GABLED: u8 = 65;
     pub const HIPPED: u8 = 66;
+    pub const GAMBREL: u8 = 67;
+    pub const MANSARD: u8 = 68;
+    pub const PYRAMIDAL: u8 = 69;
 
-    // Four independent paint buckets per finish. The low two bits preserve
-    // the mesh choice when a tile contains several materials and roof forms.
+    // The paint key also carries the roof form until the mesh is built.
     const MATERIAL_START: u8 = 128;
-    const ROOF_KEYS: [u8; 4] = [40, Self::HOUSE, Self::GABLED, Self::HIPPED];
+    const ROOF_KEYS: [u8; 7] = [
+        40, Self::HOUSE, Self::GABLED, Self::HIPPED, Self::GAMBREL, Self::MANSARD, Self::PYRAMIDAL,
+    ];
+    const MATERIAL_STRIDE: u8 = Self::ROOF_KEYS.len() as u8;
 
     pub fn roof_key(key: u8) -> u8 {
-        if (Self::MATERIAL_START..Self::MATERIAL_START + 16).contains(&key) {
-            return Self::ROOF_KEYS[usize::from(key % 4)];
+        let end = Self::MATERIAL_START + 4 * Self::MATERIAL_STRIDE;
+        if (Self::MATERIAL_START..end).contains(&key) {
+            let shape = (key - Self::MATERIAL_START) % Self::MATERIAL_STRIDE;
+            return Self::ROOF_KEYS[usize::from(shape)];
         }
         key
     }
@@ -40,7 +47,7 @@ impl ProtomapsBasemapDefaultMapStyle {
         let Some(shape) = Self::ROOF_KEYS.iter().position(|key| *key == walls.key) else {
             return;
         };
-        walls.key = Self::MATERIAL_START + 4 * bucket + shape as u8;
+        walls.key = Self::MATERIAL_START + Self::MATERIAL_STRIDE * bucket + shape as u8;
         for (channel, gain) in tint.into_iter().enumerate() {
             walls.color[channel] *= gain;
         }
@@ -68,19 +75,26 @@ impl ProtomapsBasemapDefaultMapStyle {
         let FeatureStyle::Extrusion(walls) = &mut style else {
             return style;
         };
-        if Self::housing(usage) {
-            walls.key = match shape {
-                Some("hipped") => Self::HIPPED,
-                Some("gabled") => Self::GABLED,
-                Some(_) => walls.key,
-                None => Self::HOUSE,
-            };
+        if Self::housing(usage) || (usage == Some("apartments") && shape.is_some()) {
+            walls.key = Self::residential_roof(shape, walls.key);
         }
         let finish = props.str("facade_material").or_else(|| props.str("building:material"));
         if let Some(material) = finish {
             Self::facade_tint(walls, material);
         }
         style
+    }
+
+    fn residential_roof(shape: Option<&str>, flat: u8) -> u8 {
+        match shape {
+            Some("hipped") => Self::HIPPED,
+            Some("gabled") => Self::GABLED,
+            Some("gambrel") => Self::GAMBREL,
+            Some("mansard") => Self::MANSARD,
+            Some("pyramidal") => Self::PYRAMIDAL,
+            Some(_) => flat,
+            None => Self::HOUSE,
+        }
     }
 
     fn housing(usage: Option<&str>) -> bool {
