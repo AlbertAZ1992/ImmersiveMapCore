@@ -114,6 +114,24 @@ fn string(value: &str) -> String {
     out
 }
 
+fn replacements<'a>(items: impl Iterator<Item = &'a model_tile::ReplacedBuilding>) -> String {
+    let mut replaced: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
+    for building in items {
+        if let Some(id) = tile_feature_id(building.element) {
+            replaced.entry(building.map_tile_zoom).or_default().insert(id);
+        }
+    }
+    let replaced: Vec<String> = replaced
+        .iter()
+        .map(|(zoom, ids)| {
+            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+            format!(r#""{zoom}":[{}]"#, ids.join(","))
+        })
+        .collect();
+
+    replaced.join(",")
+}
+
 fn meta(contents: &ModelTileContents, mode: TextureMode) -> String {
     let texture = &contents.texture;
     let mut levels = Vec::with_capacity(texture.mip_level_count);
@@ -139,7 +157,7 @@ fn meta(contents: &ModelTileContents, mode: TextureMode) -> String {
         .iter()
         .map(|model| {
             format!(
-                r#"{{"id":{},"firstIndex":{},"indexCount":{},"boundsMinimum":{},"boundsMaximum":{},"latitude":{},"longitude":{},"altitudeMeters":{}}}"#,
+                r#"{{"id":{},"firstIndex":{},"indexCount":{},"boundsMinimum":{},"boundsMaximum":{},"latitude":{},"longitude":{},"altitudeMeters":{},"replacedBuildingIds":{{{}}}}}"#,
                 string(&model.id),
                 model.first_index,
                 model.index_count,
@@ -148,25 +166,14 @@ fn meta(contents: &ModelTileContents, mode: TextureMode) -> String {
                 Number(model.latitude),
                 Number(model.longitude),
                 number(model.altitude_meters),
+                replacements(model.replaced_buildings.iter()),
             )
         })
         .collect();
 
     // The replaced buildings of every model by the zoom of the map tiles
     // they are for, each id once.
-    let mut replaced: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
-    for building in contents.models.iter().flat_map(|m| &m.replaced_buildings) {
-        if let Some(id) = tile_feature_id(building.element) {
-            replaced.entry(building.map_tile_zoom).or_default().insert(id);
-        }
-    }
-    let replaced: Vec<String> = replaced
-        .iter()
-        .map(|(zoom, ids)| {
-            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-            format!(r#""{zoom}":[{}]"#, ids.join(","))
-        })
-        .collect();
+    let replaced = replacements(contents.models.iter().flat_map(|m| &m.replaced_buildings));
 
     format!(
         r#"{{"zoom":{},"x":{},"y":{},"vertexCount":{},"indexCount":{},"boundsMinimum":{},"boundsMaximum":{},"positionMatrix":{},"texture":{{"format":"{format}","width":{},"height":{},"mipLevelCount":{},"layerCount":{},"blockEdge":{},"levels":[{}]}},"models":[{}],"replacedBuildingIds":{{{}}}}}"#,
@@ -185,7 +192,7 @@ fn meta(contents: &ModelTileContents, mode: TextureMode) -> String {
         texture.block_edge,
         levels.join(","),
         models.join(","),
-        replaced.join(","),
+        replaced,
     )
 }
 
@@ -272,11 +279,13 @@ mod tests {
         let prepared = prepare(&tile_bytes(), 14, 9904, 5121, TextureMode::Astc).unwrap();
         let meta = &prepared.meta;
         assert!(meta.starts_with(r#"{"zoom":14,"x":9904,"y":5121,"vertexCount":3,"indexCount":3,"boundsMinimum":[10,20,0],"boundsMaximum":[110,220,50],"positionMatrix":[100,0,0,0,0,200,0,0,0,0,50,0,10,20,0,1],"#), "{meta}");
-        assert!(meta.contains(r#""models":[{"id":"bolshoi \"theatre\"","firstIndex":0,"indexCount":3,"boundsMinimum":[10,20,0],"boundsMaximum":[110,220,50],"latitude":55.7602,"longitude":37.6186,"altitudeMeters":1.5}]"#), "{meta}");
+        assert!(meta.contains(r#""models":[{"id":"bolshoi \"theatre\"","firstIndex":0,"indexCount":3,"boundsMinimum":[10,20,0],"boundsMaximum":[110,220,50],"latitude":55.7602,"longitude":37.6186,"altitudeMeters":1.5,"replacedBuildingIds":"#), "{meta}");
         // Way 84653688 at zoom 14, relation 3334755 once at zoom 15, and
         // the way past the map's ids left out.
         let way = (2u64 << 44) | 84_653_688;
         let relation = (3u64 << 44) | 3_334_755;
+        let per_model = format!(r#""replacedBuildingIds":{{"14":[{way}],"15":[{relation}]}}}}]"#);
+        assert!(meta.contains(&per_model), "{meta}");
         assert!(meta.ends_with(&format!(r#""replacedBuildingIds":{{"14":[{way}],"15":[{relation}]}}}}"#)), "{meta}");
     }
 
