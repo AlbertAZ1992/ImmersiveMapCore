@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     fn inertia() -> PanInertia {
-        PanInertia::new(PanInertiaConfiguration::from_settings(&CameraSettings::default()))
+        PanInertia::new(PanInertiaConfiguration::from_settings(&crate::test_support::day_camera()))
     }
 
     #[test]

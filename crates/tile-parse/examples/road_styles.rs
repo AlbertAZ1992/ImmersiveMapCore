@@ -23,7 +23,7 @@ fn main() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/tiles/{name}.mvt.gz"));
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(std::fs::read(path).unwrap().as_slice()).read_to_end(&mut bytes).unwrap();
-    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::default()));
+    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::new(day_theme())));
     let decisions = TileLabelDecisions::new(style.style.as_ref(), GlyphCoverage::legacy_atlas_for_tests(), &LabelLanguage::english(), LabelFallbackPolicy::International);
     let parser = TileMvtParser::new(style, decisions, TileParseOptions::basic(true, 13));
     let prepared = parser.parse(Tile::new(parts[0], parts[1], parts[2]), &bytes).unwrap();
@@ -39,4 +39,10 @@ fn main() {
             println!("  style {s}: color {:.2?} widthPts {} halfUnits {} edge {:.3} minPts {} lock {}", color, line.width_points, line.half_width_units, line.edge_threshold, line.minimum_width_points, line.world_lock_zoom);
         }
     }
+}
+
+/// The theme of the day the engines ship, a style file (`map_style_file::presets`).
+fn day_theme() -> map_style::style::default::ProtomapsBasemapTheme {
+    let settings: serde_json::Value = serde_json::from_str(include_str!("../../map-style-file/presets/day.json")).expect("the day's settings");
+    serde_json::from_value(settings["mapStyle"]["theme"].clone()).expect("the day's theme")
 }

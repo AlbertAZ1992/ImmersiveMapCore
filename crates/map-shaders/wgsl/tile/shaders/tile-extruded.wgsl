@@ -46,7 +46,17 @@ struct BuildingDraw {
 }
 
 @group(1) @binding(0) var<storage, read> draws: array<BuildingDraw>;
-@group(2) @binding(0) var<storage, read> styles: array<vec4f>;
+// The tile's extruded style table: each building style's place in the
+// frame's palette (the Swift `TilePolygonStyle`), and its flags.
+struct ExtrudedStyle {
+    paletteIndex: u32,
+    flags: u32,
+}
+
+// The frame's palette, in the standing frame (group 0): the colour every
+// style names, resolved for the frame.
+@group(0) @binding(7) var<storage, read> palette: array<vec4f>;
+@group(2) @binding(0) var<storage, read> styles: array<ExtrudedStyle>;
 @group(3) @binding(0) var<storage, read> buildingLifts: array<f32>;
 @group(3) @binding(1) var<uniform> buildingLift: BuildingLift;
 
@@ -95,10 +105,12 @@ fn tileExtrudedVertex(in: ExtrudedVertexIn, @builtin(instance_index) drawIndex: 
     out.position = camera.matrix * worldPosition;
     out.worldPosition = worldPosition.xyz;
     out.worldNormal = normalize(normalMatrix * vec3f(in.normalXY, in.normalZ));
-    out.color = styles[in.styleIndex].rgb;
+    out.color = palette[styles[in.styleIndex].paletteIndex].rgb;
     let address = u32(draw.facadeStart) + in.buildingOrdinal;
-    if (draw.facadeMode > 0.0 && draw.facadeStart > 0.0 && address < arrayLength(&styles)) {
-        let record = styles[address];
+    if (draw.facadeMode > 0.0 && draw.facadeStart > 0.0 && address < arrayLength(&styles) / 2u) {
+        let a = styles[2u * address];
+        let b = styles[2u * address + 1u];
+        let record = bitcast<vec4f>(vec4u(a.paletteIndex, a.flags, b.paletteIndex, b.flags));
         // The default parser expands each metre to eight z units at anchor zoom 16.
         let metres = draw.model[0].x / max(8.0 * draw.metersToWorldZ, 1e-9);
         let local = vec3f(localPosition.xy - record.xy, f32(in.position.z) * 0.25);

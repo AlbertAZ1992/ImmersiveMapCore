@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 use crate::schema::{Feature, FeatureFacts, FeatureGeometry, FeatureProperties};
-use crate::style::default::{ProtomapsBasemapTheme, default_theme};
-use crate::style::{BaseColors, FeatureStyle, FillStyle, Hillshade, LabelOpacity, TerrainOcclusion, TreePalette};
-use crate::support::Tile;
+use crate::style::default::ProtomapsBasemapTheme;
+use crate::style::{
+    BaseColors, ColorId, FeatureStyle, FillStyle, Hillshade, LabelOpacity, Palette, PaletteColor, TerrainOcclusion,
+    TreePalette,
+};
+use crate::support::{RgbCurve, RgbaCurve, Tile};
 use crate::Float4;
 
 /// Everything a style is told about one feature before it says how the
@@ -61,8 +64,8 @@ pub const GENERIC_STYLE_ID: &str = "vector";
 /// The parser asks the style for every feature of every layer. What a
 /// feature is (a building of some height, a road in a tunnel) is the schema
 /// reading's answer (`TileSchema`), handed to the style in the context's
-/// `facts`. The style answers only with the look, a `FeatureStyle`:
-/// colours, widths, dashes, the passes a road draws in, the text style and
+/// `facts`. The style answers only with the look, a `FeatureStyle`: the
+/// colours, as places in its palette (`palette`), widths, dashes, the passes a road draws in, the text style and
 /// rank of a label. The factories on `FeatureStyle` (`polygon`, `line`,
 /// `extruded_polygon`, `point_label` and the rest) cover the common drawing
 /// modes. The full value is there for a style that needs every knob the
@@ -71,43 +74,40 @@ pub const GENERIC_STYLE_ID: &str = "vector";
 /// states (`LabelFacts`).
 pub trait VectorTileStyle: Send + Sync {
     /// Folded into the prepared-tile cache identity: any change to the
-    /// rules or the palette must change it, or the map keeps drawing from
-    /// tiles prepared by the old style.
+    /// rules must change it, or the map keeps drawing from tiles prepared
+    /// by the old style. The colours of `palette` are not part of it: the
+    /// tiles name a colour by its place, and the engine folds in what of
+    /// the palette the tiles depend on (`Palette::layout_fingerprint`).
     fn cache_fingerprint(&self) -> u32;
 
-    /// The colours of what no tile paints: the map where no tile has
-    /// arrived and the two polar caps. The default is the built-in theme's.
-    fn base_colors(&self) -> BaseColors {
-        default_theme().base_colors()
+    /// The colours the style draws its fills, lines and buildings in, each
+    /// one a feature's style names by its place (`ColorId`). Read by the
+    /// frame, so a palette changed on an open map recolours it at once, with
+    /// no tile prepared again. The default holds no colour of the style's.
+    fn palette(&self) -> Palette {
+        Palette::default()
     }
 
+    /// The colours of what no tile paints: the map where no tile has
+    /// arrived and the two polar caps.
+    fn base_colors(&self) -> BaseColors;
+
     /// How the slopes are shaded where the ground relief stands. Drawn at
-    /// frame time, not part of the cache fingerprint. The default is the
-    /// built-in theme's.
-    fn hillshade(&self) -> Hillshade {
-        default_theme().hillshade.clone()
-    }
+    /// frame time, not part of the cache fingerprint.
+    fn hillshade(&self) -> Hillshade;
 
     /// How the ground is darkened where the terrain hides the sky, where
     /// the ground relief stands. Drawn at frame time, not part of the cache
-    /// fingerprint. The default is the built-in theme's.
-    fn terrain_occlusion(&self) -> TerrainOcclusion {
-        default_theme().terrain_occlusion
-    }
+    /// fingerprint.
+    fn terrain_occlusion(&self) -> TerrainOcclusion;
 
     /// The colours of the trees on the woods and the parks. Drawn at frame
-    /// time, not part of the cache fingerprint. The default is the built-in
-    /// theme's.
-    fn tree_palette(&self) -> TreePalette {
-        default_theme().tree_palette()
-    }
+    /// time, not part of the cache fingerprint.
+    fn tree_palette(&self) -> TreePalette;
 
     /// How opaque the names and the POIs are by the zoom, over each label's
     /// own opacity. Drawn at frame time, not part of the cache fingerprint.
-    /// The default is the built-in theme's.
-    fn label_opacity(&self) -> LabelOpacity {
-        default_theme().label_opacity.clone()
-    }
+    fn label_opacity(&self) -> LabelOpacity;
 
     /// The style's identity: the namespace its label identities are minted
     /// in, so two styles never share a label across tiles. The default is
@@ -132,12 +132,12 @@ pub trait VectorTileStyle: Send + Sync {
     /// uses, so the tile background colour shows.
     fn background_style(&self, tile_zoom: i32) -> FeatureStyle {
         let _ = tile_zoom;
-        FeatureStyle::Fill(FillStyle::new(1, [0.0, 0.0, 0.0, 0.0]))
+        FeatureStyle::Fill(FillStyle::new(1, ColorId::TRANSPARENT))
     }
 
     /// The style of a water name the parser adds itself at zooms 0 to 2,
     /// for a schema whose tiles carry the ocean and sea names unreliably.
-    /// `None`, the default, adds none.
+    /// `None`, adds none.
     fn water_name_style(&self, kind: WaterNameKind, tile_zoom: i32) -> Option<FeatureStyle> {
         let _ = (kind, tile_zoom);
         None
@@ -175,7 +175,39 @@ impl VectorTileStyle for BasicVectorTileStyle {
         self.cache_fingerprint
     }
 
+    /// The fallback colour, the palette's one colour.
+    fn palette(&self) -> Palette {
+        Palette::new(vec![PaletteColor::new(self.fallback_color)])
+    }
+
+    /// The fallback colour, where no tile has arrived and at the caps.
+    fn base_colors(&self) -> BaseColors {
+        let color = RgbaCurve::constant(self.fallback_color);
+        BaseColors { map: color.clone(), north_cap: color.clone(), south_cap: color }
+    }
+
+    fn hillshade(&self) -> Hillshade {
+        Hillshade::none()
+    }
+
+    fn terrain_occlusion(&self) -> TerrainOcclusion {
+        TerrainOcclusion::none()
+    }
+
+    /// Trees of the fallback colour.
+    fn tree_palette(&self) -> TreePalette {
+        let [r, g, b, _] = self.fallback_color;
+        {
+            let color = RgbCurve::constant([r, g, b]);
+            TreePalette { crown_color: color.clone(), crown_shade_color: color.clone(), trunk_color: color }
+        }
+    }
+
+    fn label_opacity(&self) -> LabelOpacity {
+        LabelOpacity::solid()
+    }
+
     fn make_style(&self, _feature: &FeatureStyleContext<'_>) -> FeatureStyle {
-        FeatureStyle::polygon(2, self.fallback_color, crate::style::ZoomFade::NONE)
+        FeatureStyle::polygon(2, Palette::id_of_style_color_at(0), crate::style::ZoomFade::NONE)
     }
 }

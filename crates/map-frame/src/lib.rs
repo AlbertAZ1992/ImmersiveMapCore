@@ -9,6 +9,11 @@
 //! values, or through the flat arrays each module documents, which cross a
 //! binding without a copy per object.
 
+/// The day's settings, which the tests resolve a view by.
+#[cfg(test)]
+#[path = "../../map-camera/tests/support/mod.rs"]
+mod test_support;
+
 pub mod collisions;
 pub mod pins;
 pub mod planner;

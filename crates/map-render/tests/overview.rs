@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use map_render::tiles::archive::{Archive, FileRanges, MemoryRanges};
 use map_render::tiles::loader::merge_tiles;
-use map_render::{OVERVIEW_CREDIT, OverviewSettings, TileSettings};
+use map_render::{MapSettings, OVERVIEW_CREDIT, OverviewSettings, TileSettings};
 
 fn overview() -> Archive {
     Archive::new(Box::new(MemoryRanges::new("overview", Arc::from(map_assets::OVERVIEW.bytes))))
@@ -53,20 +53,23 @@ fn a_merged_tile_holds_the_map_tiles_layers_then_the_overviews() {
 
 #[test]
 fn the_overviews_credit_shows_below_its_zoom_while_it_is_laid_in() {
-    let base = TileSettings::hosted(None);
+    let base = TileSettings::new(None);
+    // The day's file lays the overview in and credits it below zoom 8.
+    let day = MapSettings::day("en").overview;
+    assert_eq!(day, OverviewSettings { is_enabled: true, credit_maximum_zoom: 8.0 });
     // A host that ships no overview credits none.
-    assert_eq!(base.resolved_attribution(), base.attribution);
+    assert_eq!(base.resolved_attribution(&day), base.attribution);
     let shipped = base.clone().with_overview(Arc::from(map_assets::OVERVIEW.bytes));
     assert_eq!(map_assets::OVERVIEW_CREDIT, OVERVIEW_CREDIT, "the renderer's words are the asset's");
-    let shown = |settings: &TileSettings, zoom: f64| settings.resolved_attribution().credits_at_zoom(Some(zoom)).iter().map(|credit| credit.text.clone()).collect::<Vec<_>>();
-    assert_eq!(shown(&shipped, 2.0), ["© OpenStreetMap", OVERVIEW_CREDIT]);
-    assert_eq!(shown(&shipped, 7.99), ["© OpenStreetMap", OVERVIEW_CREDIT]);
-    assert_eq!(shown(&shipped, 8.0), ["© OpenStreetMap"]);
+    let shown = |settings: &TileSettings, overview: &OverviewSettings, zoom: f64| settings.resolved_attribution(overview).credits_at_zoom(Some(zoom)).iter().map(|credit| credit.text.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&shipped, &day, 2.0), ["© OpenStreetMap", OVERVIEW_CREDIT]);
+    assert_eq!(shown(&shipped, &day, 7.99), ["© OpenStreetMap", OVERVIEW_CREDIT]);
+    assert_eq!(shown(&shipped, &day, 8.0), ["© OpenStreetMap"]);
     // The zoom is a setting.
-    let longer = TileSettings { overview: OverviewSettings { credit_maximum_zoom: 10.0, ..OverviewSettings::default() }, ..shipped.clone() };
-    assert_eq!(shown(&longer, 9.5), ["© OpenStreetMap", OVERVIEW_CREDIT]);
+    let longer = OverviewSettings { credit_maximum_zoom: 10.0, ..day };
+    assert_eq!(shown(&shipped, &longer, 9.5), ["© OpenStreetMap", OVERVIEW_CREDIT]);
     // Off, the overview is neither laid in nor credited.
-    let off = TileSettings { overview: OverviewSettings { is_enabled: false, ..OverviewSettings::default() }, ..shipped };
-    assert!(!off.lays_overview());
-    assert_eq!(shown(&off, 2.0), ["© OpenStreetMap"]);
+    let off = OverviewSettings { is_enabled: false, ..day };
+    assert!(!shipped.lays_overview(&off));
+    assert_eq!(shown(&shipped, &off, 2.0), ["© OpenStreetMap"]);
 }

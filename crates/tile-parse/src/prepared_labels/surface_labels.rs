@@ -67,7 +67,7 @@ mod tests {
     use map_style::style::{LabelFontWeight, LabelTextStyle, SurfaceLabelPlacement};
 
     fn label(text: &str, key: u64, placement: LabelPlacement) -> ParsedTextLabel {
-        let style = LabelTextStyle::new([0.2, 0.4, 0.7], [1.0, 1.0, 1.0], 0.15, 12.0, LabelFontWeight::Thin);
+        let style = LabelTextStyle::new(map_style::style::Palette::id_of_style_color_at(0), map_style::style::Palette::id_of_style_color_at(1), 0.15, 12.0, LabelFontWeight::Thin);
         ParsedTextLabel { placement, ..ParsedTextLabel::new(text.to_string(), [1024, 1024], key, 0, 0, style) }
     }
 

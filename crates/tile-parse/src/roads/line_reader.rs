@@ -17,7 +17,7 @@
 
 use map_style::adaptation::TileLabelDecisions;
 use map_style::schema::RoadFacts;
-use map_style::style::{LabelTextStyle, RoadDecorationKind, RoadPass, RoadPassRole, RoadStyle, RouteShield, RouteShieldStyle};
+use map_style::style::{LabelTextStyle, Palette, RoadDecorationKind, RoadPass, RoadPassRole, RoadStyle, RouteShield, RouteShieldStyle};
 
 use super::layer_precomputation::{PreparedRoadLine, RoadLayerContext, RoadLayerPrecomputation, float_points};
 use super::route_shield_placement::{self, ShieldCandidate};
@@ -68,13 +68,15 @@ impl ShieldCandidate for RouteShieldCandidate {
 pub struct LineFeatureReader<'s> {
     label_decisions: &'s TileLabelDecisions,
     options: &'s TileParseOptions,
+    /// The style's palette, what a stroke's colour is baked by (`BakedStyle`).
+    palette: &'s Palette,
     clipper: LineClipper,
     parse_line: ParseLine,
 }
 
 impl<'s> LineFeatureReader<'s> {
-    pub fn new(label_decisions: &'s TileLabelDecisions, options: &'s TileParseOptions) -> LineFeatureReader<'s> {
-        LineFeatureReader { label_decisions, options, clipper: LineClipper::new(), parse_line: ParseLine::new() }
+    pub fn new(label_decisions: &'s TileLabelDecisions, options: &'s TileParseOptions, palette: &'s Palette) -> LineFeatureReader<'s> {
+        LineFeatureReader { label_decisions, options, palette, clipper: LineClipper::new(), parse_line: ParseLine::new() }
     }
 
     pub fn read(&self, layer: &PreparedLayer<'_>, feature_index: usize, tile: Tile, roads: &RoadLayerContext, result: &mut ReadingStageResult) {
@@ -137,9 +139,9 @@ impl<'s> LineFeatureReader<'s> {
             for road_pass in &passes {
                 let pass = &road_pass.pass;
                 if separate {
-                    result.register_road_style(BakedStyle::from_pass(pass), pass.key);
+                    result.register_road_style(BakedStyle::from_pass(pass, self.palette), pass.key);
                 } else {
-                    result.register_style(BakedStyle::from_pass(pass), pass.key, style.placement);
+                    result.register_style(BakedStyle::from_pass(pass, self.palette), pass.key, style.placement);
                 }
 
                 if separate && self.append_decoration(&style, road_pass, exact_fragments, structure, road_layer, tile, result) {

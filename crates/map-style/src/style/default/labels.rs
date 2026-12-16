@@ -10,11 +10,11 @@
 
 use crate::schema::{FeatureFacts, FeatureProperties};
 use crate::style::default::rules::{lowercased, parse_int_value};
-use crate::style::default::{LabelAppearance, LabelStyles, PoiCategory, ProtomapsBasemapDefaultMapStyle};
+use crate::style::default::roads::LabelColors;
+use crate::style::default::{BasemapColor, LabelAppearance, LabelPart, LabelSlot, PoiCategory, PoiPlate, ProtomapsBasemapDefaultMapStyle};
 use crate::style::{
     FeatureStyle, LabelFontWeight, LabelPlacement, PoiSpriteIcon, PointLabelOptions, SurfaceLabelPlacement,
 };
-use crate::Float3;
 
 /// The collision bands: the countries, the regions and the cities beat the
 /// peaks beat the towns and every smaller place beat the water names beat
@@ -54,9 +54,6 @@ impl LabelBand {
         }
     }
 }
-
-/// Which slot of the theme's labels a place is set in.
-type LabelSlot = fn(&LabelStyles) -> &LabelAppearance;
 
 impl ProtomapsBasemapDefaultMapStyle {
     /// A feature without a rank is the least important thing in its layer.
@@ -142,26 +139,24 @@ impl ProtomapsBasemapDefaultMapStyle {
         props: &FeatureProperties<'_, '_>,
     ) -> FeatureStyle {
         let visibility = &self.theme.label_visibility;
-        // The slot of the theme's labels the place is set in, read from the
-        // plane's labels and, for the colours on the globe, from the
-        // globe's. The name of a land goes away where the land no longer
+        // The slot of the theme's labels the place is set in. The name of a land goes away where the land no longer
         // fits the view (`LabelVisibility::country_maximum_zoom`,
         // `region_maximum_zoom`).
         let (slot, max_camera_zoom): (LabelSlot, f32) = match kind {
-            Some("country") => (|labels| &labels.country, visibility.country_maximum_zoom as f32),
-            Some("region") => (|labels| &labels.region, visibility.region_maximum_zoom as f32),
+            Some("country") => (LabelSlot::Country, visibility.country_maximum_zoom as f32),
+            Some("region") => (LabelSlot::Region, visibility.region_maximum_zoom as f32),
             Some("locality") => match kind_detail {
-                Some("city") => (|labels| &labels.city, f32::INFINITY),
-                Some("town") => (|labels| &labels.town, f32::INFINITY),
+                Some("city") => (LabelSlot::City, f32::INFINITY),
+                Some("town") => (LabelSlot::Town, f32::INFINITY),
                 // A village, a hamlet, and the rest: in a city, its named
                 // corners (a square, a quarter), which read as its districts
                 // do, never in a city's deep black.
-                _ => (|labels| &labels.district, f32::INFINITY),
+                _ => (LabelSlot::District, f32::INFINITY),
             },
             // A macrohood, a neighbourhood.
-            _ => (|labels| &labels.district, f32::INFINITY),
+            _ => (LabelSlot::District, f32::INFINITY),
         };
-        let mut appearance = *slot(&self.theme.labels);
+        let mut appearance = slot.appearance(&self.theme.labels).clone();
         // A national capital is a city carrying the `capital` attribute.
         if kind == Some("locality") && kind_detail == Some("city") && self.is_capital(props) {
             appearance.size_points += 1.5;
@@ -173,7 +168,7 @@ impl ProtomapsBasemapDefaultMapStyle {
             70,
             band,
             &appearance,
-            self.theme.globe_labels.as_ref().map(slot),
+            LabelColors::slot(slot),
             PointLabelOptions { rank, max_camera_zoom, ..PointLabelOptions::default() },
         )
     }
@@ -184,7 +179,7 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// of the water's own hue (the theme's water label), the letters spaced
     /// out.
     pub fn water_label_style(&self, kind: Option<&str>, props: &FeatureProperties<'_, '_>, tile_zoom: i32) -> FeatureStyle {
-        let mut appearance = self.theme.labels.water;
+        let mut appearance = self.theme.labels.water.clone();
         if kind == Some("ocean") {
             appearance.size_points += 3.0;
         }
@@ -193,7 +188,7 @@ impl ProtomapsBasemapDefaultMapStyle {
             73,
             LabelBand::Water,
             &appearance,
-            self.theme.globe_labels.as_ref().map(|labels| &labels.water),
+            LabelColors::slot(LabelSlot::Water),
             PointLabelOptions {
                 rank: self.min_zoom_rank(props),
                 placement: LabelPlacement::Surface(Self::water_label_surface_placement(minimum_zoom)),
@@ -284,8 +279,7 @@ impl ProtomapsBasemapDefaultMapStyle {
         min_camera_zoom = min_camera_zoom.max(visibility.poi_minimum_zoom as f32);
 
         let is_landmark = Self::is_landmark_poi(kind);
-        let mut appearance = self.theme.labels.poi;
-        appearance.fill_color = self.poi_category_color(kind);
+        let appearance = &self.theme.labels.poi;
         let key = match kind {
             Some("peak" | "volcano") => 74,
             Some("aerodrome") => 75,
@@ -296,8 +290,8 @@ impl ProtomapsBasemapDefaultMapStyle {
         self.point_label(
             key,
             Self::poi_band(kind),
-            &appearance,
-            None,
+            appearance,
+            LabelColors { fill: self.poi_category_color(kind), stroke: BasemapColor::Label(LabelSlot::Poi, LabelPart::Stroke) },
             PointLabelOptions {
                 rank: self.min_zoom_rank(props),
                 min_camera_zoom,
@@ -317,16 +311,15 @@ impl ProtomapsBasemapDefaultMapStyle {
         if facts.label().is_none() {
             return FeatureStyle::Hidden;
         }
-        let mut appearance = self.theme.labels.poi;
+        let mut appearance = self.theme.labels.poi.clone();
         appearance.size_points -= 2.0;
         appearance.weight = LabelFontWeight::Thin;
-        appearance.fill_color = [0.45, 0.45, 0.47];
         let visibility = &self.theme.label_visibility;
         self.point_label(
             76,
             LabelBand::Address,
             &appearance,
-            None,
+            LabelColors { fill: BasemapColor::Address, stroke: BasemapColor::Label(LabelSlot::Poi, LabelPart::Stroke) },
             PointLabelOptions {
                 rank: 0,
                 min_camera_zoom: visibility.address_minimum_zoom as f32,
@@ -415,31 +408,30 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// The plate of a POI's icon and the colour of its name, by the category
     /// its kind falls in (`PoiCategoryColors`), the POI appearance's own fill
     /// for a kind of no category.
-    pub fn poi_category_color(&self, kind: Option<&str>) -> Float3 {
-        let plates = &self.theme.labels.poi_categories;
+    pub fn poi_category_color(&self, kind: Option<&str>) -> BasemapColor {
         match kind {
-            Some("restaurant" | "fast_food" | "food_court" | "ice_cream") => plates.food,
-            Some("cafe" | "bakery") => plates.coffee,
-            Some("bar" | "pub" | "biergarten" | "nightclub" | "wine") => plates.bar,
+            Some("restaurant" | "fast_food" | "food_court" | "ice_cream") => BasemapColor::PoiPlate(PoiPlate::Food),
+            Some("cafe" | "bakery") => BasemapColor::PoiPlate(PoiPlate::Coffee),
+            Some("bar" | "pub" | "biergarten" | "nightclub" | "wine") => BasemapColor::PoiPlate(PoiPlate::Bar),
             Some(
                 "supermarket" | "mall" | "convenience" | "department_store" | "marketplace" | "gift" | "hairdresser"
                 | "hardware" | "laundry" | "florist" | "jewelry" | "shoes" | "clothes",
-            ) => plates.shop,
-            Some("hotel" | "hostel" | "guest_house" | "motel") => plates.hotel,
-            Some("hospital" | "pharmacy" | "chemist" | "doctors" | "dentist" | "clinic") => plates.health,
-            Some("school" | "college" | "university" | "kindergarten" | "library") => plates.education,
+            ) => BasemapColor::PoiPlate(PoiPlate::Shop),
+            Some("hotel" | "hostel" | "guest_house" | "motel") => BasemapColor::PoiPlate(PoiPlate::Hotel),
+            Some("hospital" | "pharmacy" | "chemist" | "doctors" | "dentist" | "clinic") => BasemapColor::PoiPlate(PoiPlate::Health),
+            Some("school" | "college" | "university" | "kindergarten" | "library") => BasemapColor::PoiPlate(PoiPlate::Education),
             Some(
                 "museum" | "gallery" | "attraction" | "artwork" | "theatre" | "cinema" | "arts_centre"
                 | "music_venue" | "events_venue" | "conference_centre" | "theme_park" | "zoo" | "aquarium",
-            ) => plates.culture,
+            ) => BasemapColor::PoiPlate(PoiPlate::Culture),
             Some(
                 "monument" | "memorial" | "castle" | "palace" | "fort" | "ruins" | "historic" | "tower"
                 | "landmark" | "observatory" | "fountain",
-            ) => plates.civic,
+            ) => BasemapColor::PoiPlate(PoiPlate::Civic),
             Some(
                 "park" | "garden" | "national_park" | "nature_reserve" | "dog_park" | "stadium" | "pitch"
                 | "sports_centre" | "swimming_pool" | "golf_course" | "playground" | "picnic_site" | "viewpoint",
-            ) => plates.leisure,
+            ) => BasemapColor::PoiPlate(PoiPlate::Leisure),
             Some(
                 "station" | "aerodrome" | "airfield" | "heliport" | "fuel" | "charging_station" | "car_rental"
                 | "ferry_terminal" | "ferry" | "marina" | "harbour" | "halt" | "tram_stop" | "subway"
@@ -447,21 +439,18 @@ impl ProtomapsBasemapDefaultMapStyle {
                 | "rail" | "railway" | "light_rail" | "monorail" | "funicular" | "train_station"
                 | "parking" | "parking_entrance" | "parking_space" | "bicycle_parking" | "motorcycle_parking"
                 | "kick-scooter_parking" | "car_sharing" | "bicycle_rental",
-            ) => plates.transport,
+            ) => BasemapColor::PoiPlate(PoiPlate::Transport),
             Some(
                 "bank" | "post_office" | "townhall" | "police" | "fire_station" | "government" | "atm"
                 | "bureau_de_change" | "money_transfer" | "courthouse" | "civic_admin" | "administrative"
                 | "community_centre" | "embassy" | "social_facility" | "toilets",
-            ) => plates.civic,
-            Some("place_of_worship" | "religious" | "religious_administration" | "monastery") => plates.worship,
-            _ => self.theme.labels.poi.fill_color,
+            ) => BasemapColor::PoiPlate(PoiPlate::Civic),
+            Some("place_of_worship" | "religious" | "religious_administration" | "monastery") => BasemapColor::PoiPlate(PoiPlate::Worship),
+            _ => BasemapColor::Label(LabelSlot::Poi, LabelPart::Fill),
         }
     }
 
-    /// A point label of an appearance in a collision band. `globe_appearance`
-    /// is the slot of the globe's labels the label's colours on the globe
-    /// come from, `None` for a label never on the globe (a POI, an address)
-    /// or a theme whose globe wears the plane's labels. A label with an
+    /// A point label of an appearance in a collision band. A label with an
     /// icon is a POI's: its plate and its name fade with the POIs
     /// (`LabelOpacity::pois`). The options' collision rank is the band's.
     pub fn point_label(
@@ -469,10 +458,10 @@ impl ProtomapsBasemapDefaultMapStyle {
         key: u8,
         band: LabelBand,
         appearance: &LabelAppearance,
-        globe_appearance: Option<&LabelAppearance>,
+        colors: LabelColors,
         options: PointLabelOptions,
     ) -> FeatureStyle {
-        let text = self.label_text_style(key as i32, appearance, globe_appearance, options.icon.is_some());
+        let text = self.label_text_style(key as i32, appearance, colors, options.icon.is_some());
         FeatureStyle::point_label(
             key,
             text,

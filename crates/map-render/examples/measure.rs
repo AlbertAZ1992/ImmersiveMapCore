@@ -18,7 +18,7 @@
 
 use std::time::{Duration, Instant};
 
-use map_render::{MapEngine, TileArchiveLocation, TileSettings};
+use map_render::{MapEngine, MapSettings, TileArchiveLocation, TileSettings};
 
 const FRAMES: usize = 10;
 /// Alternating rounds of `FRAMES` frames with and without the far rings.
@@ -91,7 +91,9 @@ fn main() {
     let size = |key: &str, fallback: u32| std::env::var(key).ok().and_then(|value| value.parse().ok()).unwrap_or(fallback);
     let (width, height) = (size("WIDTH", 1080), size("HEIGHT", 1920));
     println!("frame {width}x{height}");
-    let mut engine = pollster::block_on(MapEngine::offscreen(width, height, &TileSettings { archive, cache_dir: None, loader_threads: None, ..TileSettings::hosted(None) }.with_overview(std::sync::Arc::from(map_assets::OVERVIEW.bytes)))).expect("an engine");
+    // The day's file, its tiles read from the archive named.
+    let settings = MapSettings { tile_source: archive, ..MapSettings::day("en") };
+    let mut engine = pollster::block_on(MapEngine::offscreen(width, height, &TileSettings::new(None).with_overview(std::sync::Arc::from(map_assets::OVERVIEW.bytes)), &settings)).expect("an engine");
     // BARE=1: no stars and no atmosphere, to tell their cost from the map's.
     if std::env::var_os("BARE").is_some() {
         let mut scene = engine.scene_settings();

@@ -10,11 +10,13 @@
 mod support;
 
 use map_style::schema::FeatureGeometry;
-use map_style::style::default::{OverviewRoadStroke, ProtomapsBasemapDefaultMapStyle, ProtomapsBasemapTheme, RoadClass, RoadMetrics};
+use map_style::style::default::ProtomapsBasemapDefaultMapStyle;
+use map_style::support::{RgbaCurve, ZoomCurveInterpolation};
 use map_style::style::{
-    FeatureStyle, FillStyle, LineGeometryStyle, LinePass, LineStyle, RoadPassRole, RoadTier, TileLineStyle, ZoomFade,
+    ColorId, FeatureStyle, LineGeometryStyle, LinePass, LineStyle, Palette, PaletteColor, RoadPassRole,
+    RoadTier, TileLineStyle, TilePolygonStyle, VectorTileStyle, ZoomFade,
 };
-use map_style::support::{line_baking, Tile};
+use map_style::support::Tile;
 use support::*;
 
 fn road_of(style: &ProtomapsBasemapDefaultMapStyle, class: &'static str, zoom: i32) -> FeatureStyle {
@@ -78,7 +80,7 @@ fn the_tiles_say_nothing_about_the_width() {
     let eight_lanes = fill(moscow_road("primary", Some(8), 15, false, None));
     let stated = fill(moscow_road("primary", Some(8), 15, false, Some(75)));
     for pass in [two_lanes, eight_lanes, stated] {
-        assert_eq!(pass.line_width_points, RoadMetrics::DEFAULT_SYMBOL_WIDTH_POINTS.primary);
+        assert_eq!(pass.line_width_points, day_theme().road_metrics.symbol_width_points.primary);
         assert_eq!(pass.line_geometry.line_width, two_lanes.line_geometry.line_width, "and its ribbon hosts the same points");
     }
 }
@@ -92,7 +94,7 @@ fn the_symbol_is_the_same_on_every_tile_zoom() {
     assert_eq!(passes.len(), 3);
     for pass in &passes {
         assert_eq!(pass.line_width_points, passes[0].line_width_points);
-        assert_eq!(pass.point_width_world_lock_zoom, RoadMetrics::default().world_lock_zoom);
+        assert_eq!(pass.point_width_world_lock_zoom, day_theme().road_metrics.world_lock_zoom);
     }
 }
 
@@ -152,14 +154,14 @@ fn paint_draws_over_every_carriageway() {
 fn roads_are_symbols_of_a_fixed_width_on_screen() {
     let primary = style_on_tile(&default_style(), "roads", &road_class_props("primary"), Tile::new(19807, 10243, 15), FeatureGeometry::Unknown);
     let fill = pass_of(&primary, RoadPassRole::Fill).unwrap();
-    assert_eq!(fill.line_width_points, RoadMetrics::DEFAULT_SYMBOL_WIDTH_POINTS.primary);
+    assert_eq!(fill.line_width_points, day_theme().road_metrics.symbol_width_points.primary);
     assert!(pass_of(&primary, RoadPassRole::Casing).is_none());
     assert!(fill.line_geometry.line_width > 0.0, "the ribbon hosts the point width");
 }
 
 #[test]
 fn the_theme_states_the_symbol_width_the_world_lock_and_the_first_zoom_of_a_class() {
-    let standard = ProtomapsBasemapTheme::default();
+    let standard = day_theme();
     let style = ProtomapsBasemapDefaultMapStyle::new(standard.clone());
     assert_eq!(fill_of(&style, "minor", 14).unwrap().point_width_world_lock_zoom, 15.0);
     assert!(fill_of(&style, "minor", 12).is_some(), "the small network draws from the tile that ships it");
@@ -180,52 +182,80 @@ fn the_world_lock_zoom_reaches_the_shader_style() {
     let pass = LinePass {
         line_width_points: 4.0,
         point_width_world_lock_zoom: 14.0,
-        ..LinePass::new(1, [1.0; 4], LineGeometryStyle::new(48.0))
+        ..LinePass::new(1, test_color(), LineGeometryStyle::new(48.0))
     };
     assert_eq!(TileLineStyle::from_pass(&pass).world_lock_zoom, 14.0);
 }
 
-/// The sphere's veil on a stroke is a style field the parser bakes: one
-/// unless the style says otherwise, so every other line is the same on
-/// both surfaces.
+/// A colour of the palette is resolved on the CPU for the frame, at the
+/// camera's zoom. What the tiles keep of it is the entry's place and
+/// whether it is opaque, which a colour translucent at one stop is not.
 #[test]
-fn the_sphere_alpha_reaches_the_shader_style() {
-    let plain = LinePass::new(1, [1.0; 4], LineGeometryStyle::new(8.0));
-    assert_eq!(plain.sphere_alpha, 1.0);
-    assert_eq!(TileLineStyle::from_pass(&plain).sphere_alpha, 1.0);
-    let veiled = LinePass { sphere_alpha: 0.4, ..plain };
-    assert_eq!(TileLineStyle::from_pass(&veiled).sphere_alpha, 0.4);
-    assert_eq!(TileLineStyle::POLYGON.sphere_alpha, 1.0);
-    let sphere_rgb = |style: TileLineStyle| [style.sphere_color_red, style.sphere_color_green, style.sphere_color_blue];
-    let grey = LinePass::new(1, [0.5, 0.6, 0.7, 1.0], LineGeometryStyle::new(8.0));
-    assert_eq!(sphere_rgb(TileLineStyle::from_pass(&grey)), [0.5, 0.6, 0.7]);
-    let yellow = LinePass { sphere_color: Some([1.0, 0.8, 0.3]), ..grey };
-    assert_eq!(sphere_rgb(TileLineStyle::from_pass(&yellow)), [1.0, 0.8, 0.3]);
-    // A fill's globe colour rides in the same slot of its line style.
-    let own = line_baking::baked_fill_pass(&FillStyle::new(2, [0.1, 0.2, 0.3, 1.0]));
-    assert_eq!(sphere_rgb(TileLineStyle::from_pass(&own)), [0.1, 0.2, 0.3]);
-    let daylit = line_baking::baked_fill_pass(&FillStyle { sphere_color: Some([0.6, 0.7, 0.9]), ..FillStyle::new(2, [0.1, 0.2, 0.3, 1.0]) });
-    assert_eq!(sphere_rgb(TileLineStyle::from_pass(&daylit)), [0.6, 0.7, 0.9]);
+fn the_palette_resolves_its_colours_at_the_zoom() {
+    let grey = PaletteColor::new([0.5, 0.6, 0.7, 1.0]);
+    assert_eq!(grey.resolved(3.0), grey.resolved(14.0), "one colour at every zoom");
+    let (yellow, asphalt) = ([1.0, 0.8, 0.3, 0.6], [0.5, 0.5, 0.5, 1.0]);
+    let curve = RgbaCurve::new([(0.0, yellow), (7.0, asphalt)]);
+    let switching = PaletteColor::new(curve.clone().with_interpolation(ZoomCurveInterpolation::Step));
+    assert_eq!(switching.resolved(6.9), yellow);
+    assert_eq!(switching.resolved(7.0), asphalt, "switched at once, with no blend");
+    assert_close(PaletteColor::new(curve).resolved(3.5)[3], 0.8, 1e-6);
+    let mut palette = Palette::default();
+    let plain = palette.add(grey);
+    let veiled = palette.add(switching);
+    let tunnel = palette.add(PaletteColor::new([0.5, 0.6, 0.7, 0.2]));
+    assert_eq!(TilePolygonStyle::new(plain, &palette), TilePolygonStyle { palette_index: plain.index() as u32, flags: TilePolygonStyle::OPAQUE_FLAG });
+    assert!(!TilePolygonStyle::new(veiled, &palette).is_opaque());
+    assert!(!TilePolygonStyle::new(tunnel, &palette).is_opaque());
+    assert_eq!(palette.get(ColorId::TRANSPARENT).resolved(0.0), [0.0; 4]);
+    assert_eq!(palette.frame_color_count(), Palette::ENGINE_COLOR_COUNT + 3);
+    assert_eq!(palette.resolve_frame(3.0).len(), palette.frame_color_count() * 4);
 }
 
-/// The overview strokes wear the theme's globe veil, the street era's
-/// symbols do not: a road of the street zooms is never on the sphere.
+/// A colour worked out of two follows the stops of both.
 #[test]
-fn the_overview_strokes_wear_the_globe_veil() {
-    let standard = ProtomapsBasemapTheme::default();
+fn a_blended_colour_follows_both_of_its_curves() {
+    let step = |from: [f32; 4], to: [f32; 4], zoom: f64| {
+        RgbaCurve::new([(0.0, from), (zoom, to)]).with_interpolation(ZoomCurveInterpolation::Step)
+    };
+    let (black, white) = ([0.0, 0.0, 0.0, 1.0], [1.0; 4]);
+    let blended = PaletteColor::blended(step(black, white, 5.0), step(white, black, 8.0), 0.25);
+    for (zoom, expected) in [(4.0, 0.25), (6.0, 1.0), (9.0, 0.75)] {
+        assert_close(blended.resolved(zoom)[0], expected, 1e-6);
+    }
+    assert!(blended.is_opaque());
+}
+
+/// A road of the country view wears the overview network's tones under a
+/// veil up to the stop its colour turns to asphalt at, which the theme
+/// states. On the road path the same colour has lost that stop, so a road
+/// is opaque there and shaded once a pixel.
+#[test]
+fn a_road_wears_the_stops_its_tiles_reach() {
+    let standard = day_theme();
     let style = ProtomapsBasemapDefaultMapStyle::new(standard.clone());
-    assert_eq!(standard.road_metrics.globe_opacity, 0.6);
-    assert_eq!(fill_of(&style, "motorway", 6).unwrap().sphere_alpha, 0.6);
-    assert_eq!(fill_of(&style, "motorway", 7).unwrap().sphere_alpha, 0.6);
-    assert_eq!(fill_of(&style, "minor", 14).unwrap().sphere_alpha, 1.0);
-    let network = standard.layers.overview_roads;
-    assert_eq!(fill_of(&style, "motorway", 6).unwrap().sphere_color, Some(rgb(network.major)));
-    assert_eq!(fill_of(&style, "trunk", 6).unwrap().sphere_color, Some(rgb(network.major)));
-    assert_eq!(fill_of(&style, "primary", 7).unwrap().sphere_color, Some(rgb(network.minor)));
-    assert_eq!(fill_of(&style, "minor", 14).unwrap().sphere_color, None);
-    let lifted = standard.with_road_metrics(|metrics| metrics.globe_opacity = 1.0);
-    assert_eq!(fill_of(&ProtomapsBasemapDefaultMapStyle::new(lifted.clone()), "motorway", 6).unwrap().sphere_alpha, 1.0);
-    assert_ne!(lifted.cache_fingerprint(), standard.cache_fingerprint());
+    let look = |style: &ProtomapsBasemapDefaultMapStyle, class: &'static str, zoom: i32| {
+        style.palette().get(fill_of(style, class, zoom).unwrap().color).clone()
+    };
+    let network = &standard.layers.overview_roads;
+    for (class, tone) in [("motorway", &network.major), ("trunk", &network.major), ("primary", &network.minor)] {
+        let road = look(&style, class, 7);
+        assert_eq!(road.resolved(6.9), tone.value(6.9), "{class}");
+        assert!(road.resolved(6.9)[3] < 1.0, "{class}: a veil over the painted land");
+        assert_eq!(road.resolved(7.0)[3], 1.0, "{class}: asphalt, at once");
+        assert!(!road.is_opaque());
+        let from = look(&style, class, 8);
+        assert!(from.is_opaque(), "{class}");
+        assert_eq!(from.resolved(8.0), road.resolved(8.0), "{class}: the colour does not step with the tiles");
+    }
+    assert!(look(&style, "minor", 14).is_opaque());
+    // The veil is the palette's: a change of it is a change of what the
+    // tiles are drawn by, not of the theme's fingerprint.
+    let lifted = standard.with_layers(|layers| layers.roads.motorway = layers.roads.motorway.map(|color| [color[0], color[1], color[2], 1.0]));
+    let lifted_style = ProtomapsBasemapDefaultMapStyle::new(lifted.clone());
+    assert!(look(&lifted_style, "motorway", 6).is_opaque());
+    assert_eq!(lifted.cache_fingerprint(), standard.cache_fingerprint());
+    assert_ne!(lifted_style.palette().layout_fingerprint(), style.palette().layout_fingerprint());
 }
 
 #[test]
@@ -258,7 +288,6 @@ fn the_overview_stroke_is_a_line_below_the_road_path_zoom_and_a_road_from_it() {
     assert!(matches!(below, FeatureStyle::Line(_)), "A z7 motorway is a ground line");
     assert!(matches!(from, FeatureStyle::Road(_)), "A z8 motorway is a road");
     assert_eq!(passes(&below)[0].pass.line_width_points, passes(&from)[0].pass.line_width_points);
-    assert_eq!(passes(&below)[0].pass.color, passes(&from)[0].pass.color);
 }
 
 /// The casing eases in from the style's casing zoom, as the pass's own fade
@@ -267,7 +296,7 @@ fn the_overview_stroke_is_a_line_below_the_road_path_zoom_and_a_road_from_it() {
 fn the_casing_carries_its_zoom_as_the_fade_band() {
     assert_eq!(ProtomapsBasemapDefaultMapStyle::CASING_MINIMUM_CAMERA_ZOOM, 13);
     assert!(pass_of(&road_of(&default_style(), "motorway", 14), RoadPassRole::Casing).is_none());
-    let cased = ProtomapsBasemapDefaultMapStyle::new(ProtomapsBasemapTheme::default().with_road_metrics(|metrics| metrics.draws_casing = true));
+    let cased = ProtomapsBasemapDefaultMapStyle::new(day_theme().with_road_metrics(|metrics| metrics.draws_casing = true));
     let street = road_of(&cased, "motorway", 14);
     let casing = pass_of(&street, RoadPassRole::Casing).unwrap();
     let fill = pass_of(&street, RoadPassRole::Fill).unwrap();
@@ -278,64 +307,36 @@ fn the_casing_carries_its_zoom_as_the_fade_band() {
 }
 
 /// The country view arrives as one change: the land cover and the biomes
-/// fade out over zoom 6.7 to 7.1, and inside that fade the roads switch
-/// from the globe's highway yellow under its veil to their own look, at
-/// once.
+/// fade out over zoom 6.7 to 7.1, and inside that fade the day's roads turn
+/// from the highway yellow under its veil to asphalt, at once.
 #[test]
 fn the_roads_switch_while_the_land_cover_fades() {
     let fade = ProtomapsBasemapDefaultMapStyle::landcover_zoom_fade();
-    let switch_zoom = ProtomapsBasemapDefaultMapStyle::ROAD_LOOK_SWITCH_ZOOM;
     assert_close(fade.alpha(6.7), 1.0, 1e-6);
     assert_close(fade.alpha(7.1), 0.0, 1e-6);
-    let at_switch = fade.alpha(switch_zoom as f64);
+    let motorway = day_theme().layers.roads.motorway;
+    assert_eq!(motorway.interpolation(), ZoomCurveInterpolation::Step);
+    let at_switch = fade.alpha(motorway.stops()[1].zoom);
     assert!(at_switch > 0.0 && at_switch < 1.0, "the roads switch inside the cover's fade");
-    let road = default_style().overview_road_style(
-        OverviewRoadStroke { fill_key: 60, priority: 1 },
-        RoadClass::Motorway,
-        false,
-        None,
-        [0.5, 0.5, 0.5, 1.0],
-        7,
-        false,
-    );
-    let pass = primary_pass(&road).unwrap();
-    assert_eq!(pass.sphere_look_until_zoom, Some(switch_zoom));
-    assert!(pass.sphere_color.is_some(), "the road wears the globe's highway yellow up to the switch");
-    assert!(pass.sphere_alpha < 1.0, "and its veil, which stays translucent until it switches");
-}
-
-/// The switch zoom rides to the GPU, and a stroke without one has none.
-#[test]
-fn the_line_style_carries_the_switch_zoom() {
-    let geometry = LineGeometryStyle::rounded(4.0, true, true);
-    let switching = LinePass {
-        sphere_alpha: 0.6,
-        sphere_color: Some([1.0, 0.8, 0.3]),
-        sphere_look_until_zoom: Some(7.0),
-        ..LinePass::new(1, [0.5, 0.5, 0.5, 1.0], geometry)
-    };
-    assert_eq!(TileLineStyle::from_pass(&switching).sphere_look_until_zoom, 7.0);
-    let plain = LinePass::new(2, [0.5, 0.5, 0.5, 1.0], geometry);
-    assert_eq!(TileLineStyle::from_pass(&plain).sphere_look_until_zoom, 0.0);
 }
 
 /// The world-locked dash contract between `TileLineStyle` and the tile
-/// shaders: the flag lives in the sixth float, and the struct is the 17
-/// floats the shaders read, in their order. The shader-source checks of
+/// shaders: the flag lives in the sixth float, and the struct is the 12
+/// floats the shaders read, in their order. A style table's entry is the
+/// colour's place in the palette and its flags, 8 bytes. The shader-source checks of
 /// the engine's test belong to the WGSL port.
 #[test]
 fn the_line_style_layout_is_the_shaders() {
-    assert_eq!(std::mem::size_of::<TileLineStyle>(), 68);
+    assert_eq!(std::mem::size_of::<TileLineStyle>(), 48);
+    assert_eq!(std::mem::size_of::<TileLineStyle>(), TileLineStyle::BYTES);
     assert_eq!(std::mem::offset_of!(TileLineStyle, dash_in_tile_units), 20);
     assert_eq!(std::mem::offset_of!(TileLineStyle, half_width_units), 24);
     assert_eq!(std::mem::offset_of!(TileLineStyle, world_lock_zoom), 28);
     assert_eq!(std::mem::offset_of!(TileLineStyle, ramp_start_width_points), 32);
     assert_eq!(std::mem::offset_of!(TileLineStyle, ramp_start_alpha), 44);
-    assert_eq!(std::mem::offset_of!(TileLineStyle, sphere_alpha), 48);
-    assert_eq!(std::mem::offset_of!(TileLineStyle, sphere_color_red), 52);
-    assert_eq!(std::mem::offset_of!(TileLineStyle, sphere_color_blue), 60);
-    assert_eq!(std::mem::offset_of!(TileLineStyle, sphere_look_until_zoom), 64);
-    assert_eq!(std::mem::size_of::<map_style::style::TilePolygonStyle>(), 16);
+    assert_eq!(std::mem::size_of::<TilePolygonStyle>(), 8);
+    assert_eq!(std::mem::size_of::<TilePolygonStyle>(), TilePolygonStyle::BYTES);
+    assert_eq!(std::mem::offset_of!(TilePolygonStyle, flags), 4);
 }
 
 #[test]
@@ -345,13 +346,13 @@ fn the_parser_bakes_the_flag_into_the_gpu_style() {
         dash_length_points: 40.0,
         dash_gap_points: 80.0,
         dash_in_tile_units: true,
-        ..LinePass::new(1, [1.0; 4], LineGeometryStyle::new(8.0))
+        ..LinePass::new(1, test_color(), LineGeometryStyle::new(8.0))
     };
     let plain = LinePass {
         line_width_points: 1.0,
         dash_length_points: 7.0,
         dash_gap_points: 3.5,
-        ..LinePass::new(2, [1.0; 4], LineGeometryStyle::new(8.0))
+        ..LinePass::new(2, test_color(), LineGeometryStyle::new(8.0))
     };
     assert_eq!(TileLineStyle::from_pass(&flagged).dash_in_tile_units, 1.0);
     assert_eq!(TileLineStyle::from_pass(&plain).dash_in_tile_units, 0.0);

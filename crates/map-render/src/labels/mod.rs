@@ -14,6 +14,7 @@ pub mod rank;
 pub mod road;
 pub mod screen;
 pub mod surface;
+pub mod system_glyphs;
 pub mod tile_labels;
 pub mod visibility;
 pub mod working_set;

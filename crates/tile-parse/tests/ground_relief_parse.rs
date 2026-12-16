@@ -159,7 +159,7 @@ fn options(flattening_from: Option<i32>, grid: i32, relief: bool) -> TileParseOp
 }
 
 fn parse(options: TileParseOptions, bytes: &[u8]) -> PreparedTile {
-    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::default()));
+    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::new(day_theme())));
     let decisions = TileLabelDecisions::new(style.style.as_ref(), GlyphCoverage::legacy_atlas_for_tests(), &LabelLanguage::english(), LabelFallbackPolicy::International);
     TileMvtParser::new(style, decisions, options).parse(TILE, bytes).expect("the writer writes a valid tile")
 }
@@ -176,8 +176,8 @@ fn diagram_walls_keep_the_ground_drawings_at_street_zoom() {
         tags: &[("class", "building"), ("render_height", "28")],
     }]);
     for (alpha, has_outline) in [(0.72, true), (0.96, false)] {
-        let mut map = ProtomapsBasemapMapStyle::default();
-        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha];
+        let mut map = ProtomapsBasemapMapStyle::new(day_theme());
+        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha].into();
         map.theme.features.building_edge_radius = 0.0;
         map.theme.features.building_extrusion = true;
         let style = MapStyleRuntime::new(&AnyMapStyle::new(&map));
@@ -212,8 +212,8 @@ fn figure_fades_only_low_footprints_and_preserves_both_volumes() {
         },
     ]);
     for (alpha, walls, low_fade) in [(0.96, true, true), (0.96, false, true), (0.72, true, false)] {
-        let mut map = ProtomapsBasemapMapStyle::default();
-        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha];
+        let mut map = ProtomapsBasemapMapStyle::new(day_theme());
+        map.theme.features.building_fill_color = [0.1, 0.2, 0.3, alpha].into();
         map.theme.features.building_edge_radius = 0.0;
         map.theme.features.building_extrusion = walls;
         let style = MapStyleRuntime::new(&AnyMapStyle::new(&map));
@@ -386,4 +386,10 @@ fn the_roads_follow_the_grid_of_every_flattened_tile_on_the_relief() {
     assert_eq!(relief.relief_subdivision_step(11), Some(32.0), "A zoom with a grid of its own follows that grid");
     assert_eq!(relief.relief_subdivision_step(5), None, "A tile coarser than the relief's zoom is not flattened and keeps its roads");
     assert_eq!(options(Some(15), 32, false).relief_subdivision_step(15), None, "A tile off the relief keeps its roads");
+}
+
+/// The theme of the day the engines ship, a style file (`map_style_file::presets`).
+fn day_theme() -> map_style::style::default::ProtomapsBasemapTheme {
+    let settings: serde_json::Value = serde_json::from_str(include_str!("../../map-style-file/presets/day.json")).expect("the day's settings");
+    serde_json::from_value(settings["mapStyle"]["theme"].clone()).expect("the day's theme")
 }

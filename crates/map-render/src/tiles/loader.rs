@@ -8,7 +8,7 @@
 //! call the core directly. The render thread hands over what it wants with
 //! `want` and takes what landed with `landed`; it never waits on a worker.
 //!
-//! The tiles are parsed in a style (`TileStyle`) and with the label
+//! The tiles are parsed in a style (`ProtomapsBasemapMapStyle`) and with the label
 //! settings (`LabelSettings`: whether there are labels, their language and
 //! fallback), which `set_parse_settings` changes while the workers run:
 //! each takes the new ones before its next tile, and every tile lands with
@@ -26,6 +26,8 @@
 //! (`tile_parse::prepared_labels`), the text the atlases can draw, as the
 //! web's worker does.
 
+use super::gpu::label_runs;
+use crate::labels::system_glyphs::{GlyphLease, SystemGlyphAtlas};
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,6 +42,7 @@ use map_style::support::{LabelFallbackPolicy, LabelLanguage};
 use tile_parse::options::TileParseOptions;
 use tile_parse::parser::TileMvtParser;
 use tile_parse::unification::TileArenaMeta;
+use text_layout::TextLayout;
 
 use super::archive::{Archive, ArchiveError};
 use super::cache::DiskCache;
@@ -56,6 +59,13 @@ pub fn key(tile: T) -> TileKey {
 pub struct Prepared {
     pub arena: Vec<u8>,
     pub meta: TileArenaMeta,
+    /// The tile's hold of its names' glyphs in the system's atlas, its
+    /// vertices already moved to them (`TileLoader::use_system_glyphs`).
+    pub glyphs: Option<GlyphLease>,
+    /// The pictures drawn into the atlas for this tile, and the seconds
+    /// its glyphs took on the loader's thread, drawing included.
+    pub glyphs_drawn: usize,
+    pub glyph_seconds: f64,
 }
 
 pub enum Outcome {
@@ -65,46 +75,30 @@ pub enum Outcome {
     Failed(ArchiveError),
 }
 
-/// The style the tiles are parsed in: the built-in style, by day or by night.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TileStyle {
-    #[default]
-    Day,
-    Night,
-}
-
 /// The label settings a tile is parsed with (the npm package's
 /// `labels.isEnabled`, `labels.language` and `labels.fallbackPolicy`):
 /// baked into the prepared tiles, so a change parses them again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelSettings {
     /// Whether the map has labels at all: off, the parse lays no text out
-    /// and the label subsystems have nothing to place. On by default.
+    /// and the label subsystems have nothing to place.
     pub is_enabled: bool,
-    /// The language the names are shown in. English by default.
+    /// The language the names are shown in: the file's, or the system's
+    /// where the file names none.
     pub language: LabelLanguage,
-    /// What a name shows when a feature has none in the language. International by default.
+    /// What a name shows when a feature has none in the language.
     pub fallback_policy: LabelFallbackPolicy,
 }
 
-impl LabelSettings {
-    /// Labels on, in English, with the international fallback.
-    pub fn new() -> LabelSettings {
-        LabelSettings { is_enabled: true, language: LabelLanguage::english(), fallback_policy: LabelFallbackPolicy::default() }
-    }
-}
-
-impl Default for LabelSettings {
-    fn default() -> LabelSettings {
-        LabelSettings::new()
-    }
-}
-
 /// What the workers parse with: the style and the label settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParseSettings {
-    pub style: TileStyle,
+    /// The built-in style in the theme of the style file the map draws by.
+    pub style: ProtomapsBasemapMapStyle,
     pub labels: LabelSettings,
+    /// The most trees a tile stands, 0 for none: trees off, or no tree
+    /// model to draw them with.
+    pub trees_maximum_per_tile: i32,
 }
 
 pub struct Landed {
@@ -137,8 +131,13 @@ struct Shared {
     cache_checked: std::sync::Once,
     /// The settings the workers parse with, with their revision, bumped at each change.
     settings: Mutex<(u64, ParseSettings)>,
-    /// Whether the labels can be laid out: the host shipped their images.
-    labels: bool,
+    /// The layout the labels are set with, `None` when they cannot be laid
+    /// out: the host shipped no images for them.
+    labels: Option<Arc<TextLayout>>,
+    /// The atlas of the system's glyphs, when the text is drawn with the
+    /// host's fonts: a parsed tile's glyphs are drawn into it here, on the
+    /// worker's thread, and never on the thread that draws the frames.
+    glyphs: std::sync::OnceLock<SystemGlyphAtlas>,
     /// Tiles sent and not taken by `landed` yet: counted before a worker
     /// lets go of its tile, so `is_busy` never misses one in between.
     unclaimed: AtomicUsize,
@@ -151,24 +150,27 @@ pub struct TileLoader {
 }
 
 /// The parser a worker parses with: the built-in style in the settings'
-/// palette, with the labels the atlases carry the glyphs of in the
-/// settings' language when `labels` (the atlases are there) and the
-/// settings say, without the relief, which this port does not draw yet.
+/// palette, with the labels `labels` can set (the baked atlases' Latin and
+/// Cyrillic, or every script of the system's fonts) in the settings'
+/// language when there is a layout and the settings say, without the relief, which this port does not draw yet.
 /// The buildings are extruded from `buildings::MINIMUM_SOURCE_ZOOM`, and a
 /// tile coarser than `deepest_zoom`, the tileset's deepest, keeps them by
 /// quarters, its merged buildings standing as groups (the web's
-/// `buildingDeepestSourceZoom`).
-fn parser(settings: &ParseSettings, labels: bool, deepest_zoom: i32) -> TileMvtParser {
-    let labels = labels && settings.labels.is_enabled;
-    let style = match settings.style {
-        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
-        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
-    };
-    let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
-    let coverage = if labels { text_layout::bundled().glyph_coverage() } else { GlyphCoverage::new([]) };
+/// `buildingDeepestSourceZoom`). The trees stand from the buildings' zoom,
+/// as many a tile as the settings say.
+fn parser(settings: &ParseSettings, text: Option<&Arc<TextLayout>>, deepest_zoom: i32) -> TileMvtParser {
+    let text = text.filter(|_| settings.labels.is_enabled);
+    let labels = text.is_some();
+    let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&settings.style));
+    let coverage = text.map_or_else(|| GlyphCoverage::new([]), |text| text.source().glyph_coverage());
     let decisions = TileLabelDecisions::new(runtime.style.as_ref(), coverage, &settings.labels.language, settings.labels.fallback_policy);
-    let options = TileParseOptions { building_deepest_source_zoom: Some(deepest_zoom), ..TileParseOptions::basic(labels, super::buildings::MINIMUM_SOURCE_ZOOM) };
-    TileMvtParser::new(runtime, decisions, options)
+    let options = TileParseOptions {
+        building_deepest_source_zoom: Some(deepest_zoom),
+        tree_minimum_source_zoom: (settings.trees_maximum_per_tile > 0).then_some(super::buildings::MINIMUM_SOURCE_ZOOM),
+        tree_maximum_per_tile: settings.trees_maximum_per_tile.max(0),
+        ..TileParseOptions::basic(labels, super::buildings::MINIMUM_SOURCE_ZOOM)
+    };
+    TileMvtParser::with_text_layout(runtime, decisions, options, text.cloned().unwrap_or_else(text_layout::bundled))
 }
 
 /// The tileset's deepest zoom: the source's, an archive's once its header is
@@ -179,12 +181,13 @@ fn deepest_zoom(shared: &Shared) -> i32 {
 }
 
 /// The style's label opacity by zoom, which the label drawers read at frame time.
-pub fn label_opacity(style: TileStyle) -> map_style::style::LabelOpacity {
-    let style = match style {
-        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
-        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
-    };
-    style.theme.label_opacity
+pub fn label_opacity(style: &ProtomapsBasemapMapStyle) -> map_style::style::LabelOpacity {
+    style.theme.label_opacity.clone()
+}
+
+/// The style's tree colours, which the trees' frame reads.
+pub fn tree_palette(style: &ProtomapsBasemapMapStyle) -> map_style::style::TreePalette {
+    style.theme.tree_palette()
 }
 
 fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
@@ -210,7 +213,19 @@ fn load(shared: &Shared, parser: &TileMvtParser, tile: T) -> Outcome {
     };
     let mvt = lay_overview(shared, z, x, y, mvt);
     match parser.parse(tile_parse::tile::Tile { x: tile.x, y: tile.y, z: tile.z }, &mvt) {
-        Ok(prepared) => Outcome::Ready(Box::new(Prepared { arena: prepared.arena, meta: prepared.meta })),
+        Ok(prepared) => {
+            let mut prepared = Prepared { arena: prepared.arena, meta: prepared.meta, glyphs: None, glyphs_drawn: 0, glyph_seconds: 0.0 };
+            if let Some(atlas) = shared.glyphs.get()
+                && let Ok(runs) = label_runs(&prepared.meta)
+            {
+                let started = std::time::Instant::now();
+                let (lease, drawn) = atlas.place(&mut prepared.arena, &runs);
+                prepared.glyphs = Some(lease);
+                prepared.glyphs_drawn = drawn;
+                prepared.glyph_seconds = started.elapsed().as_secs_f64();
+            }
+            Outcome::Ready(Box::new(prepared))
+        }
         Err(error) => Outcome::Failed(ArchiveError::Unreadable(format!("{error:?}"))),
     }
 }
@@ -245,7 +260,7 @@ pub fn merge_tiles(mut map: Vec<u8>, overview: &[u8]) -> Vec<u8> {
 fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
     let (mut revision, mut settings) = shared.settings.lock().expect("not poisoned").clone();
     let mut deepest = deepest_zoom(&shared);
-    let mut parser = parser(&settings, shared.labels, deepest);
+    let mut parser = parser(&settings, shared.labels.as_ref(), deepest);
     loop {
         let tile = {
             let mut queue = shared.queue.lock().expect("not poisoned");
@@ -266,7 +281,7 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
         if current != revision || deepest_zoom(&shared) != deepest {
             (revision, settings) = shared.settings.lock().expect("not poisoned").clone();
             deepest = deepest_zoom(&shared);
-            parser = self::parser(&settings, shared.labels, deepest);
+            parser = self::parser(&settings, shared.labels.as_ref(), deepest);
         }
         let started = std::time::Instant::now();
         let outcome = load(&shared, &parser, tile);
@@ -282,8 +297,9 @@ fn work(shared: Arc<Shared>, landed: Sender<Landed>) {
 impl TileLoader {
     /// A loader over a tile source, with the overview laid in and a disk cache
     /// when there are, on `threads` threads, parsing with `settings`, the
-    /// labels laid out when `labels` (their images are there) and the settings say.
-    pub fn new(source: TileSource, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, settings: ParseSettings, labels: bool) -> TileLoader {
+    /// labels set with `labels` when there is a layout (their images are
+    /// there) and the settings say.
+    pub fn new(source: TileSource, overview: Option<Archive>, cache: Option<DiskCache>, threads: usize, settings: ParseSettings, labels: Option<Arc<TextLayout>>) -> TileLoader {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { wanted: VecDeque::new(), taken: HashSet::new(), stop: false }),
             wake: Condvar::new(),
@@ -294,6 +310,7 @@ impl TileLoader {
             cache_checked: std::sync::Once::new(),
             settings: Mutex::new((0, settings)),
             labels,
+            glyphs: std::sync::OnceLock::new(),
             unclaimed: AtomicUsize::new(0),
         });
         let (sender, landed) = channel();
@@ -304,6 +321,12 @@ impl TileLoader {
             })
             .collect();
         TileLoader { shared, landed, workers }
+    }
+
+    /// Has the workers hold and draw each parsed tile's glyphs in the
+    /// system's atlas. Said once, before the first tile is asked for.
+    pub fn use_system_glyphs(&self, atlas: SystemGlyphAtlas) {
+        let _ = self.shared.glyphs.set(atlas);
     }
 
     /// The threads a device's loader runs on: one core is left to the render thread.

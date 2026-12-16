@@ -10,7 +10,10 @@
 use map_style::schema::default::ProtomapsBasemapSchema;
 use map_style::schema::{Feature, FeatureFacts, FeatureGeometry, TileSchema};
 use map_style::style::default::ProtomapsBasemapDefaultMapStyle;
-use map_style::style::{FeatureStyle, FeatureStyleContext, LineGeometryStyle, LinePass, RoadPass, RoadPassRole, VectorTileStyle, ZoomFade};
+use map_style::style::{
+    ColorId, FeatureStyle, FeatureStyleContext, LineGeometryStyle, LinePass, Palette, PaletteColor, RoadPass,
+    RoadPassRole, VectorTileStyle, ZoomFade,
+};
 use map_style::support::{line_baking, Tile};
 use mvt::Value;
 
@@ -59,9 +62,9 @@ pub fn style_on_tile(style: &dyn VectorTileStyle, layer: &str, props: &[(&str, V
     style.make_style(&FeatureStyleContext::new(style.style_id(), &feature, &facts))
 }
 
-/// The built-in style with the default theme.
+/// The built-in style in the day's theme.
 pub fn default_style() -> ProtomapsBasemapDefaultMapStyle {
-    ProtomapsBasemapDefaultMapStyle::default()
+    ProtomapsBasemapDefaultMapStyle::new(day_theme())
 }
 
 /// Every stroke of a road, or of a line read as a road, with its role.
@@ -85,8 +88,31 @@ pub fn primary_pass(style: &FeatureStyle) -> Option<LinePass> {
     }
 }
 
-pub fn color(style: &FeatureStyle) -> [f32; 4] {
-    primary_pass(style).map(|pass| pass.color).unwrap_or([0.0; 4])
+/// The colour the style's main stroke or fill names in its palette.
+pub fn color_id(style: &FeatureStyle) -> ColorId {
+    primary_pass(style).map(|pass| pass.color).unwrap_or(ColorId::TRANSPARENT)
+}
+
+/// A camera zoom of the country view, below every stop of the engine's
+/// files, and one past them all.
+pub const COUNTRY: f64 = 3.0;
+pub const STREETS: f64 = 14.0;
+
+/// The colour the feature's main stroke or fill draws in past the stops of
+/// the country view, read from the palette of the style that made it.
+pub fn color(rules: &impl VectorTileStyle, style: &FeatureStyle) -> [f32; 4] {
+    palette_color(rules, style).resolved(STREETS)
+}
+
+/// The palette entry the feature's main stroke or fill names.
+pub fn palette_color(rules: &impl VectorTileStyle, style: &FeatureStyle) -> PaletteColor {
+    rules.palette().get(color_id(style)).clone()
+}
+
+/// A colour of a style's palette for a test that builds a style and does
+/// not read its colour: the first of the style's own.
+pub fn test_color() -> ColorId {
+    Palette::id_of_style_color_at(0)
 }
 
 pub fn zoom_fade(style: &FeatureStyle) -> ZoomFade {
@@ -135,4 +161,20 @@ pub fn assert_close(actual: f32, expected: f32, accuracy: f32) {
 
 pub fn rgb(color: [f32; 4]) -> [f32; 3] {
     [color[0], color[1], color[2]]
+}
+
+/// The theme of a style file's settings in the engine's shape.
+fn theme_of(settings: &str) -> map_style::style::default::ProtomapsBasemapTheme {
+    let settings: serde_json::Value = serde_json::from_str(settings).expect("a style file's settings");
+    serde_json::from_value(settings["mapStyle"]["theme"].clone()).expect("the theme of a style file")
+}
+
+/// The day the engines ship, a style file (`map_style_file::presets`): its theme.
+pub fn day_theme() -> map_style::style::default::ProtomapsBasemapTheme {
+    theme_of(include_str!("../../../map-style-file/presets/day.json"))
+}
+
+/// The night the engines ship, a style file (`map_style_file::presets`): its theme.
+pub fn night_theme() -> map_style::style::default::ProtomapsBasemapTheme {
+    theme_of(include_str!("../../../map-style-file/presets/night.json"))
 }

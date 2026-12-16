@@ -23,7 +23,7 @@ pub mod road_labels;
 pub mod surface_labels;
 pub mod text_labels;
 
-use map_style::style::{LabelPlacement, LabelTextStyle, RouteShieldShape, SurfaceLabelPlacement};
+use map_style::style::{ColorId, LabelPlacement, LabelTextStyle, RouteShieldShape, SurfaceLabelPlacement};
 use serde::Serialize;
 use text_layout::{LabelVertex, TextLayout};
 
@@ -57,15 +57,16 @@ pub struct TextLabelPlacementInput {
 
 /// The look of one run of route sign plates (the Swift
 /// `RouteShieldRunStyle`): the sign's appearance with its em fractions
-/// resolved to layout points.
+/// resolved to layout points. Its colours are colours of the style's
+/// palette, which the frame reads.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteShieldRunStyle {
     pub shape: RouteShieldShape,
-    pub fill_color: [f32; 3],
-    pub border_color: [f32; 3],
+    pub fill_color: ColorId,
+    pub border_color: ColorId,
     /// The band across the top, `None` (null) for a plate in one colour.
-    pub header_color: Option<[f32; 3]>,
+    pub header_color: Option<ColorId>,
     /// The band's height as a share of the plate's, zero without a band.
     pub header_fraction: f32,
     pub border_width_points: f32,
@@ -74,20 +75,13 @@ pub struct RouteShieldRunStyle {
 
 impl RouteShieldRunStyle {
     /// The identity two plates share a run by, bit for bit like the Swift `Hashable`.
-    fn bits(&self) -> [u32; 14] {
-        let header = self.header_color.unwrap_or([0.0; 3]);
+    fn bits(&self) -> [u32; 8] {
         [
             self.shape.raw_value() as u32,
-            self.fill_color[0].to_bits(),
-            self.fill_color[1].to_bits(),
-            self.fill_color[2].to_bits(),
-            self.border_color[0].to_bits(),
-            self.border_color[1].to_bits(),
-            self.border_color[2].to_bits(),
+            self.fill_color.index() as u32,
+            self.border_color.index() as u32,
             self.header_color.is_some() as u32,
-            header[0].to_bits(),
-            header[1].to_bits(),
-            header[2].to_bits(),
+            self.header_color.map_or(0, |color| color.index() as u32),
             self.header_fraction.to_bits(),
             self.border_width_points.to_bits(),
             self.corner_radius_points.to_bits(),
@@ -286,12 +280,12 @@ mod tests {
     /// The JSON the TypeScript types in `tile/store/prepared-labels.ts` mirror, field by field.
     #[test]
     fn the_metadata_serializes_to_the_typescript_contract() {
-        let style = LabelTextStyle::new([0.1, 0.1, 0.1], [1.0, 1.0, 1.0], 0.15, 12.0, LabelFontWeight::Bold);
+        let style = LabelTextStyle::new(map_style::style::Palette::id_of_style_color_at(0), map_style::style::Palette::id_of_style_color_at(1), 0.15, 12.0, LabelFontWeight::Bold);
         let mut result = ReadingStageResult::default();
         let mut poi = ParsedTextLabel::new("Museum".into(), [100, 200], u64::MAX, 0, 0, style);
         poi.poi_icon = Some(PoiSpriteIcon::Museum);
         let mut shield = ParsedTextLabel::new("M1".into(), [300, 300], 2, 0, 0, style);
-        shield.route_shields = Some(RouteShieldStyle::new(vec![RouteShield { text: "M1".into(), appearance: RouteShieldAppearance::new([0.0; 3], [1.0; 3]) }]));
+        shield.route_shields = Some(RouteShieldStyle::new(vec![RouteShield { text: "M1".into(), appearance: RouteShieldAppearance::new(map_style::style::Palette::id_of_style_color_at(1), map_style::style::Palette::id_of_style_color_at(0)) }]));
         let sea = ParsedTextLabel {
             placement: LabelPlacement::Surface(SurfaceLabelPlacement { reference_zoom: 3.0, minimum_zoom: f64::NEG_INFINITY, maximum_zoom: 5.0, letter_spacing_em: 0.1 }),
             ..ParsedTextLabel::new("Sea".into(), [1, 2], 3, 0, 0, style)
@@ -326,17 +320,17 @@ mod tests {
                 "letterSpacingEm",
                 "opacity",
                 "sizePoints",
-                "sphereFillColor",
-                "sphereStrokeColor",
                 "strokeColor",
                 "uppercased",
                 "weight"
             ]
         );
         assert_eq!(text["glyphRunStyles"][0]["weight"], "bold");
+        assert!(text["glyphRunStyles"][0]["fillColor"].is_u64(), "a colour is a place of the palette");
         let plate = &text["routeShieldRunStyles"][0];
         assert_eq!(keys(plate), vec!["borderColor", "borderWidthPoints", "cornerRadiusPoints", "fillColor", "headerColor", "headerFraction", "shape"]);
         assert_eq!((plate["shape"].as_str(), &plate["headerColor"]), (Some("rectangle"), &Value::Null));
+        assert!(plate["fillColor"].is_u64() && plate["borderColor"].is_u64());
         let road = &json["road"];
         assert_eq!(keys(road), vec!["anchorRanges", "anchors", "glyphBoundRanges", "glyphBounds", "labelStyle", "pathInputs", "pathLabels", "pathRanges", "sizes"]);
         assert_eq!(keys(&road["anchors"][0]), vec!["anchorOrdinal", "pathIndex", "segmentIndex", "t"]);

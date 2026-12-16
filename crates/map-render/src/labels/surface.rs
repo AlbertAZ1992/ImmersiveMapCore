@@ -16,7 +16,7 @@ use map_style::style::{LabelFontWeight, LabelOpacity};
 use tile_parse::prepared_labels::SurfaceLabelRecord;
 
 use super::atlases::LabelAtlases;
-use super::screen::{SharedLabelSources, color_at_handover};
+use super::screen::{SharedLabelSources, palette_rgb};
 use super::tile_labels::{LABEL_VERTEX_BYTES, TileLabels};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
 use crate::globe;
@@ -169,6 +169,8 @@ impl SurfaceLabelSubsystem {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
         };
+        // The field the text atlas keeps: the baked atlases' four channels, or the system's glyphs' one.
+        let constants = atlases.field.surface_constants();
         let pipelines = crate::gpu::built_or_refused(device, || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("surface labels"), source: wgpu::ShaderSource::Wgsl(code.into()) });
             let make = |label: &str, vertex: &str| {
@@ -178,7 +180,7 @@ impl SurfaceLabelSubsystem {
                     vertex: wgpu::VertexState {
                         module: &module,
                         entry_point: Some(vertex),
-                        compilation_options: Default::default(),
+                        compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                         buffers: &[Some(wgpu::VertexBufferLayout { array_stride: LABEL_VERTEX_BYTES, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })],
                     },
                     // Every glyph is counter-clockwise in render space and no surface's projection mirrors: culling the back faces removes the far side of the planet.
@@ -189,7 +191,7 @@ impl SurfaceLabelSubsystem {
                     fragment: Some(wgpu::FragmentState {
                         module: &module,
                         entry_point: Some("surfaceLabelFragment"),
-                        compilation_options: Default::default(),
+                        compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                         targets: &[Some(wgpu::ColorTargetState { format: formats.color, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
                     }),
                     multiview_mask: None,
@@ -206,14 +208,13 @@ impl SurfaceLabelSubsystem {
             })
         };
         let atlas_groups = [atlas_group(&atlases.text, "surface label atlas bold"), atlas_group(&atlases.thin_text, "surface label atlas thin")];
-        let layout_metrics = text_layout::bundled();
-        let em_texels = [LabelFontWeight::Bold, LabelFontWeight::Thin].map(|weight| layout_metrics.atlas_em_texels(weight));
+        let em_texels = atlases.field.em_texels;
         let buffer = draw_buffer(device, 64 * SURFACE_LABEL_DRAW_BYTES);
         let group = draw_group(device, &draw_layout, &buffer);
         Ok(SurfaceLabelSubsystem {
             device: device.clone(),
             sources,
-            label_opacity: LabelOpacity::default(),
+            label_opacity: LabelOpacity::solid(),
             em_texels,
             pipelines,
             frame_group,
@@ -277,7 +278,6 @@ impl RenderSubsystem for SurfaceLabelSubsystem {
         };
         let viewport_height_points = f64::from(context.draw_height) / context.pixels_per_point.max(1.0);
         let screen_points = tile_screen_points(viewport_height_points, presentation.flat.render_map_size / presentation.zoom_scale);
-        let handover = if flat { 1.0 } else { context.globe_handover };
         let opacity = self.label_opacity.frame(context.planning_zoom);
         // Every halo first, then every fill: where two names cross, the halo of one never covers the letters of the other.
         for halo in [true, false] {
@@ -301,9 +301,9 @@ impl RenderSubsystem for SurfaceLabelSubsystem {
                     f[..4].copy_from_slice(&globe::surface_tile(tile.z, tile.x, tile.y));
                 }
                 let alpha = opacity.opacity(style);
-                f[4..7].copy_from_slice(&color_at_handover(style.sphere_fill_color, style.fill_color, handover));
+                f[4..7].copy_from_slice(&palette_rgb(context.palette, style.fill_color));
                 f[7] = alpha;
-                f[8..11].copy_from_slice(&color_at_handover(style.sphere_stroke_color, style.stroke_color, handover));
+                f[8..11].copy_from_slice(&palette_rgb(context.palette, style.stroke_color));
                 f[11] = alpha;
                 f[12] = halo_texels as f32;
                 f[13] = if halo { 1.0 } else { 0.0 };
@@ -354,7 +354,7 @@ mod tests {
     use map_style::style::{LabelTextStyle, SurfaceLabelPlacement};
 
     fn record(key: u64, minimum_zoom: f64) -> SurfaceLabelRecord {
-        SurfaceLabelRecord { key, style: LabelTextStyle::new([0.0; 3], [1.0; 3], 0.1, 12.0, map_style::style::LabelFontWeight::Thin), placement: SurfaceLabelPlacement { minimum_zoom, ..SurfaceLabelPlacement::new(3.0) }, vertex_start: 0, vertex_count: 6 }
+        SurfaceLabelRecord { key, style: LabelTextStyle::new(map_style::style::Palette::id_of_style_color_at(0), map_style::style::Palette::id_of_style_color_at(1), 0.1, 12.0, map_style::style::LabelFontWeight::Thin), placement: SurfaceLabelPlacement { minimum_zoom, ..SurfaceLabelPlacement::new(3.0) }, vertex_start: 0, vertex_count: 6 }
     }
 
     #[test]

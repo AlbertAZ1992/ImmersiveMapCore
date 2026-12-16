@@ -136,7 +136,7 @@ fn build_anchors(path: &[[i16; 2]], label_width_tile: f32, spacing_tile: f32, la
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MergeKey {
     text: String,
-    style: (i32, u8, [u32; 3], [u32; 3], [u32; 4]),
+    style: (i32, u8, u16, u16, [u32; 4]),
 }
 
 impl MergeKey {
@@ -146,8 +146,8 @@ impl MergeKey {
             style: (
                 style.key,
                 style.weight.raw_value(),
-                style.fill_color.map(f32::to_bits),
-                style.stroke_color.map(f32::to_bits),
+                style.fill_color.index(),
+                style.stroke_color.index(),
                 [style.halo_em.to_bits(), style.size_points.to_bits(), style.embolden_points.to_bits(), style.opacity.to_bits()],
             ),
         }
@@ -303,7 +303,9 @@ fn merged_key(text: &str, style: &LabelTextStyle, path: &[[i16; 2]]) -> u64 {
     feed(text.as_bytes());
     feed(&[0xff]);
     feed(&style.key.to_le_bytes());
-    for c in style.fill_color.iter().chain(&style.stroke_color).chain(&[style.halo_em, style.size_points]) {
+    feed(&style.fill_color.index().to_le_bytes());
+    feed(&style.stroke_color.index().to_le_bytes());
+    for c in [style.halo_em, style.size_points] {
         feed(&c.to_bits().to_le_bytes());
     }
     feed(&[style.weight.raw_value()]);
@@ -323,7 +325,7 @@ mod tests {
     use map_style::style::LabelFontWeight;
 
     fn style() -> LabelTextStyle {
-        LabelTextStyle::new([0.2, 0.2, 0.2], [1.0, 1.0, 1.0], 0.15, 12.0, LabelFontWeight::Bold)
+        LabelTextStyle::new(map_style::style::Palette::id_of_style_color_at(0), map_style::style::Palette::id_of_style_color_at(1), 0.15, 12.0, LabelFontWeight::Bold)
     }
 
     fn road(text: &str, path: &[[i16; 2]]) -> ParsedRoadTextLabel {

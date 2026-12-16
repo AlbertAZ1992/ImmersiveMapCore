@@ -4,10 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::style::{
-    LabelPlacement, LabelTypeScale, LineGeometryStyle, PoiSpriteIcon, RoadDecorationKind, RouteShieldStyle, ZoomFade,
+    ColorId, LabelPlacement, LabelTypeScale, LineGeometryStyle, PoiSpriteIcon, RoadDecorationKind, RouteShieldStyle, ZoomFade,
 };
 use crate::support::ScreenScale;
-use crate::{Float3, Float4};
 
 /// The weight of a label's face: one of the two atlases. The raw values are
 /// written into the prepared-tile disk format and folded into the style
@@ -89,8 +88,13 @@ pub struct LabelTextStyle {
     /// `FeatureStyle` factories from the feature style's key. A style that
     /// builds its `FeatureStyle` by hand sets it itself.
     pub key: i32,
-    pub fill_color: Float3,
-    pub stroke_color: Float3,
+    /// The colour of the letters, a colour of the style's palette
+    /// (`Palette`): its RGB at the camera's zoom. The colour's alpha is not
+    /// read: `opacity` is the label's. The frame
+    /// reads the colour, so a recolour shows at once.
+    pub fill_color: ColorId,
+    /// The colour of the halo, as `fill_color`.
+    pub stroke_color: ColorId,
     /// Halo width as a fraction of the em, so that it tracks the text size
     /// instead of drifting: an absolute width makes the smallest labels
     /// carry the widest halo relative to their strokes.
@@ -129,16 +133,6 @@ pub struct LabelTextStyle {
     /// Whether the label is a POI's name, which fades with the POIs and not
     /// with the other names (`LabelOpacity::pois`).
     pub is_point_of_interest: bool,
-    /// The fill and the halo the label wears on the globe, `None` for its
-    /// own: the day's dark lettering under a night palette, so the planet
-    /// keeps its daylight while the plane is dark. They hold through the
-    /// globe's view, the unroll into the plane included, and are handed
-    /// over to the label's own colours with the globe's air at the end of
-    /// the unroll, the way a fill's `FillStyle::sphere_color` is. The size,
-    /// the weight, the halo's width and the opacity stay the label's own.
-    /// Only the labels of the globe's zooms read them.
-    pub sphere_fill_color: Option<Float3>,
-    pub sphere_stroke_color: Option<Float3>,
 }
 
 impl LabelTextStyle {
@@ -148,8 +142,8 @@ impl LabelTextStyle {
 
     /// A label of these colours, halo and size, with every other knob at
     /// its default: key 0, not in capitals, the default growth, no
-    /// tracking, solid, a hard halo, no POI, no globe colours.
-    pub fn new(fill_color: Float3, stroke_color: Float3, halo_em: f32, size_points: f32, weight: LabelFontWeight) -> Self {
+    /// tracking, solid, a hard halo, no POI.
+    pub fn new(fill_color: ColorId, stroke_color: ColorId, halo_em: f32, size_points: f32, weight: LabelFontWeight) -> Self {
         LabelTextStyle {
             key: 0,
             fill_color,
@@ -163,8 +157,6 @@ impl LabelTextStyle {
             opacity: 1.0,
             halo_softness: 0.0,
             is_point_of_interest: false,
-            sphere_fill_color: None,
-            sphere_stroke_color: None,
         }
     }
 
@@ -172,19 +164,6 @@ impl LabelTextStyle {
     pub fn with_halo_softness(mut self, halo_softness: f32) -> Self {
         self.halo_softness = halo_softness.clamp(0.0, 1.0);
         self
-    }
-
-    /// The fill at a point of the globe's handover to the plane: the
-    /// globe's at 0, the label's own at 1 and where it states no globe
-    /// colour, mixed between.
-    pub fn fill_color_at_handover(&self, handover: f32) -> Float3 {
-        mix(self.sphere_fill_color, self.fill_color, handover)
-    }
-
-    /// The halo at a point of the globe's handover to the plane, as
-    /// `fill_color_at_handover`.
-    pub fn stroke_color_at_handover(&self, handover: f32) -> Float3 {
-        mix(self.sphere_stroke_color, self.stroke_color, handover)
     }
 
     /// Halo width in device pixels for this style at a given screen scale.
@@ -196,14 +175,6 @@ impl LabelTextStyle {
     pub fn embolden_pixels(&self, screen_scale: ScreenScale) -> f32 {
         screen_scale.pixels(self.embolden_points)
     }
-}
-
-fn mix(sphere: Option<Float3>, own: Float3, handover: f32) -> Float3 {
-    let Some(sphere) = sphere else {
-        return own;
-    };
-    let t = handover.clamp(0.0, 1.0);
-    [0, 1, 2].map(|i| sphere[i] + (own[i] - sphere[i]) * t)
 }
 
 /// How a point-locked width comes in with the camera: `start_width_points`
@@ -239,11 +210,14 @@ impl WidthRamp {
 ///
 /// `key` is the stroke's identity within a tile and its place in the draw
 /// order: the ground geometry of a tile draws in ascending key, and every
-/// feature with the same key shares one style table entry.
+/// feature with the same key shares one style table entry, so every stroke
+/// or fill a style draws under one key names one colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinePass {
     pub key: u8,
-    pub color: Float4,
+    /// The stroke's colour, a place in the style's palette (`Palette`), which
+    /// holds it as a curve of the camera zoom.
+    pub color: ColorId,
     /// How the stroke appears or disappears with the camera zoom.
     pub zoom_fade: ZoomFade,
     /// Point-locked visible line width (full width, layout points). Zero
@@ -280,34 +254,13 @@ pub struct LinePass {
     /// The zoom ramp `line_width_points` comes in over. `None` holds the
     /// width at every zoom up to the world lock.
     pub point_width_ramp: Option<WidthRamp>,
-    /// The share of the colour's alpha the stroke keeps on the globe, in
-    /// `0...1`: one, the default, is the same stroke on both surfaces, and
-    /// less is a veil the globe's view lays over it, so the ground stays
-    /// the picture of a continent and the roads a net over it. The veil
-    /// holds through the globe's view, the unroll into the plane included,
-    /// is handed over to the plane's with the globe's air at the end of the
-    /// unroll, and the plane never has it. Only the sphere's ribbons read
-    /// it: a road of the street zooms is never on the sphere.
-    pub sphere_alpha: f32,
-    /// The colour the stroke wears on the globe, `None` for its own: an
-    /// atlas's highway yellow over the painted globe where the plane draws
-    /// asphalt. Handed over with `sphere_alpha`, unless
-    /// `sphere_look_until_zoom` switches both at a zoom of its own.
-    pub sphere_color: Option<Float3>,
-    /// The camera zoom the stroke keeps its globe look up to, on the plane
-    /// as well as on the globe: `sphere_color` and `sphere_alpha` below it,
-    /// the stroke's own colour and alpha from it, switched at once with no
-    /// blend, so the change lands where the style wants it rather than with
-    /// the globe's air. `None`, the default, hands both over with the air
-    /// and draws the plane in the stroke's own.
-    pub sphere_look_until_zoom: Option<f32>,
     pub line_geometry: LineGeometryStyle,
 }
 
 impl LinePass {
     /// A stroke of a colour and a geometry, with every other knob at its
-    /// default: no fade, world-locked, solid, the same on the globe.
-    pub const fn new(key: u8, color: Float4, line_geometry: LineGeometryStyle) -> Self {
+    /// default: no fade, world-locked, solid.
+    pub const fn new(key: u8, color: ColorId, line_geometry: LineGeometryStyle) -> Self {
         LinePass {
             key,
             color,
@@ -319,9 +272,6 @@ impl LinePass {
             minimum_width_points: 0.0,
             point_width_world_lock_zoom: 0.0,
             point_width_ramp: None,
-            sphere_alpha: 1.0,
-            sphere_color: None,
-            sphere_look_until_zoom: None,
             line_geometry,
         }
     }
@@ -331,7 +281,7 @@ impl LinePass {
     /// whole-planet view (camera zoom 0 to 1) and opaque from there, butt
     /// ends, plain joins, the dash pattern in points, and a ribbon
     /// provisioned to host the width.
-    pub fn point_locked(key: u8, color: Float4, width_points: f32) -> Self {
+    pub fn point_locked(key: u8, color: ColorId, width_points: f32) -> Self {
         LinePass {
             zoom_fade: ZoomFade::OVERVIEW,
             line_width_points: width_points,
@@ -348,7 +298,9 @@ impl LinePass {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FillStyle {
     pub key: u8,
-    pub color: Float4,
+    /// The fill's colour, a place in the style's palette (`Palette`), which
+    /// holds it as a curve of the camera zoom.
+    pub color: ColorId,
     /// How the fill appears or disappears with the camera zoom.
     pub zoom_fade: ZoomFade,
     /// A fill whose polygons with many holes (an ocean with its islands)
@@ -363,15 +315,6 @@ pub struct FillStyle {
     /// with the lines instead, over those of a lower key and under those of
     /// a higher one, and over every plain fill.
     pub draws_among_ground_lines: bool,
-    /// The colour the fill wears on the globe, `None` for its own: the
-    /// day's ocean under a night palette, so the planet keeps its daylight
-    /// while the plane is dark. It holds through the globe's view, the
-    /// unroll into the plane included, and is handed over to the fill's own
-    /// colour with the globe's air at the end of the unroll, the way a
-    /// stroke's `LinePass::sphere_color` is. The alpha stays the fill's
-    /// own. Only the sphere's fills read it: a fill of the street zooms is
-    /// never on the sphere.
-    pub sphere_color: Option<Float3>,
     /// The trees the fill grows on the flat map, `None` for none: a wood or
     /// a park stands the engine's tree over its polygons (`TreeFillStyle`).
     pub trees: Option<TreeFillStyle>,
@@ -383,14 +326,13 @@ pub struct FillStyle {
 
 impl FillStyle {
     /// A plain fill of a colour.
-    pub const fn new(key: u8, color: Float4) -> Self {
+    pub const fn new(key: u8, color: ColorId) -> Self {
         FillStyle {
             key,
             color,
             zoom_fade: ZoomFade::NONE,
             splits_complex_holes: false,
             draws_among_ground_lines: false,
-            sphere_color: None,
             trees: None,
             excludes_trees: false,
         }
@@ -436,9 +378,6 @@ impl TreeFillStyle {
         }
     }
 
-    /// The default verge from a road's edge, in metres.
-    pub const DEFAULT_ROAD_CLEARANCE_METRES: f32 = 3.0;
-
     /// The lattice's salt: fills of different spacing hash their cells
     /// apart, so a park inside a wood grows its own trees.
     pub fn lattice(&self) -> u32 {
@@ -452,12 +391,7 @@ struct TreeFillStyleRepr {
     spacing_metres: f32,
     minimum_height_metres: f32,
     maximum_height_metres: f32,
-    #[serde(default = "default_road_clearance")]
     road_clearance_metres: f32,
-}
-
-fn default_road_clearance() -> f32 {
-    TreeFillStyle::DEFAULT_ROAD_CLEARANCE_METRES
 }
 
 impl From<TreeFillStyleRepr> for TreeFillStyle {
@@ -488,9 +422,6 @@ pub struct TreePointStyle {
 }
 
 impl TreePointStyle {
-    /// The default clearance around a mapped tree's trunk, in metres.
-    pub const DEFAULT_CROWN_CLEARANCE_METRES: f32 = 4.0;
-
     pub fn new(height_metres: std::ops::RangeInclusive<f32>, crown_clearance_metres: f32) -> Self {
         let minimum = height_metres.start().max(0.0);
         TreePointStyle {
@@ -506,12 +437,7 @@ impl TreePointStyle {
 struct TreePointStyleRepr {
     minimum_height_metres: f32,
     maximum_height_metres: f32,
-    #[serde(default = "default_crown_clearance")]
     crown_clearance_metres: f32,
-}
-
-fn default_crown_clearance() -> f32 {
-    TreePointStyle::DEFAULT_CROWN_CLEARANCE_METRES
 }
 
 impl From<TreePointStyleRepr> for TreePointStyle {
@@ -625,7 +551,8 @@ impl RoadStyle {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExtrusionStyle {
     pub key: u8,
-    pub color: Float4,
+    /// The building's colour, a place in the style's palette (`Palette`).
+    pub color: ColorId,
     /// How metres become tile units at `anchor_zoom`. The parser doubles
     /// the scale per zoom level above it and halves it below.
     pub height_scale: f32,
@@ -645,7 +572,7 @@ pub struct ExtrusionStyle {
 impl ExtrusionStyle {
     /// A building of a colour: a scale of one at zoom 16, flat without a
     /// height, sharp edges.
-    pub const fn new(key: u8, color: Float4) -> Self {
+    pub const fn new(key: u8, color: ColorId) -> Self {
         ExtrusionStyle { key, color, height_scale: 1.0, anchor_zoom: 16, fallback_height: 0.0, edge_radius: 0.0 }
     }
 }
@@ -848,12 +775,12 @@ impl FeatureStyle {
     // The common drawing modes.
 
     /// A fill, drawn at its full alpha unless `zoom_fade` says otherwise.
-    pub fn polygon(key: u8, color: Float4, zoom_fade: ZoomFade) -> FeatureStyle {
+    pub fn polygon(key: u8, color: ColorId, zoom_fade: ZoomFade) -> FeatureStyle {
         FeatureStyle::Fill(FillStyle { zoom_fade, ..FillStyle::new(key, color) })
     }
 
     /// A line of a width in tile units.
-    pub fn line(key: u8, color: Float4, width: f32, zoom_fade: ZoomFade) -> FeatureStyle {
+    pub fn line(key: u8, color: ColorId, width: f32, zoom_fade: ZoomFade) -> FeatureStyle {
         FeatureStyle::Line(LineStyle::new(LinePass {
             zoom_fade,
             ..LinePass::new(key, color, LineGeometryStyle::new(width.max(0.0) as f64))
@@ -873,18 +800,16 @@ impl FeatureStyle {
     /// `ZoomFade::OVERVIEW`.
     pub fn point_locked_line(
         key: u8,
-        color: Float4,
+        color: ColorId,
         width_points: f32,
         dash_length_points: f32,
         dash_gap_points: f32,
         zoom_fade: ZoomFade,
-        sphere_color: Option<Float3>,
     ) -> FeatureStyle {
         FeatureStyle::Line(LineStyle::outlines(LinePass {
             zoom_fade,
             dash_length_points: dash_length_points.max(0.0),
             dash_gap_points: dash_gap_points.max(0.0),
-            sphere_color,
             ..LinePass::point_locked(key, color, width_points.max(0.0))
         }))
     }
@@ -912,7 +837,7 @@ impl FeatureStyle {
 
     /// A road drawn as a line of a width in tile units, with its name laid
     /// along it.
-    pub fn road_label(key: u8, color: Float4, width: f32, text_style: LabelTextStyle) -> FeatureStyle {
+    pub fn road_label(key: u8, color: ColorId, width: f32, text_style: LabelTextStyle) -> FeatureStyle {
         FeatureStyle::Road(RoadStyle {
             fill: Some(LinePass::new(key, color, LineGeometryStyle::new(width.max(0.0) as f64))),
             label: Some(Self::keyed(text_style, key)),

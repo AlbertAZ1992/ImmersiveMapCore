@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The built-in style for the Protomaps basemap: its theme
-//! (`ProtomapsBasemapTheme`, with the night palette and the route signs),
+//! (`ProtomapsBasemapTheme`, with the route signs),
 //! the rules that read the theme (`ProtomapsBasemapDefaultMapStyle`, split
 //! by layer family into the ground, the buildings, the roads and the
 //! labels) and the map style that pairs them with the basemap's reading
@@ -11,15 +11,16 @@
 mod buildings;
 mod ground;
 mod labels;
-mod night;
+pub mod palette;
 mod roads;
 mod route_shields;
 mod rules;
 mod theme;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub use labels::LabelBand;
+pub use palette::{BasemapColor, Biome, Boundary, LabelPart, LabelSlot, PoiPlate, ShieldPart, Vegetation};
 pub use roads::OverviewRoadStroke;
 pub use route_shields::{RouteShieldRule, RouteShields};
 pub use rules::ProtomapsBasemapDefaultMapStyle;
@@ -33,18 +34,11 @@ use crate::schema::default::ProtomapsBasemapSchema;
 use crate::schema::TileSchema;
 use crate::style::{MapStyle, VectorTileStyle};
 
-/// The default theme, built once.
-pub(crate) fn default_theme() -> &'static ProtomapsBasemapTheme {
-    static THEME: OnceLock<ProtomapsBasemapTheme> = OnceLock::new();
-    THEME.get_or_init(ProtomapsBasemapTheme::default)
-}
-
 /// The built-in style: draws the Protomaps basemap tiles of the hosted
-/// archive. The default for a bare map, and `ProtomapsBasemapMapStyle::default().apply(...)`
-/// is the same look with a few colours changed (see
-/// `ProtomapsBasemapTheme`). A source in another schema pairs a
+/// archive in the theme a style file holds (`ProtomapsBasemapTheme`), and
+/// `apply` is the same look with a few colours changed. A source in another schema pairs a
 /// `VectorTileMapStyle` with its own schema and per-feature style instead.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProtomapsBasemapMapStyle {
     pub theme: ProtomapsBasemapTheme,
 }
@@ -52,11 +46,6 @@ pub struct ProtomapsBasemapMapStyle {
 impl ProtomapsBasemapMapStyle {
     pub fn new(theme: ProtomapsBasemapTheme) -> Self {
         ProtomapsBasemapMapStyle { theme }
-    }
-
-    /// The built-in style in the night palette (`ProtomapsBasemapTheme::night`).
-    pub fn night() -> Self {
-        ProtomapsBasemapMapStyle { theme: ProtomapsBasemapTheme::night() }
     }
 
     /// The same style with the changes the closure makes to its theme.

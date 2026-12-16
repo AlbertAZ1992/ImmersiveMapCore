@@ -5,6 +5,7 @@
 //! polygon rings, skipping clipped tile boundaries so oceans, bays, harbors,
 //! and lakes read with crisp coastal edges instead of flat cutouts.
 
+use map_style::style::default::BasemapColor;
 use map_style::style::default::ProtomapsBasemapDefaultMapStyle as Style;
 use map_style::style::{
     FillStyle, LineGeometryStyle, LinePass, LinePlacement, WidthRamp, ZoomFade,
@@ -41,9 +42,10 @@ pub fn append_polygon_edges(
     tile: Tile,
     options: &TileParseOptions,
     result: &mut ReadingStageResult,
+    palette: &map_style::style::Palette,
 ) {
     let (rim_key, shelf_key_opt, rim_pass, shelf_pass_opt) = match fill.key {
-        Style::WATER_KEY if tile.z >= MINIMUM_TILE_ZOOM => shoreline_passes(fill, tile.z),
+        Style::WATER_KEY if tile.z >= MINIMUM_TILE_ZOOM => shoreline_passes(tile.z),
         Style::BLUEPRINT_FILL if tile.z >= 12 => {
             (Style::BLUEPRINT_EDGE, None, blueprint_pass(), None)
         }
@@ -64,9 +66,9 @@ pub fn append_polygon_edges(
 
     let subdivision_step = options.relief_subdivision_step(tile.z);
 
-    result.register_style(BakedStyle::from_pass(&rim_pass), rim_key, LinePlacement::Ground);
+    result.register_style(BakedStyle::from_pass(&rim_pass, palette), rim_key, LinePlacement::Ground);
     if let (Some(shelf_key), Some(shelf_pass)) = (shelf_key_opt, &shelf_pass_opt) {
-        result.register_style(BakedStyle::from_pass(shelf_pass), shelf_key, LinePlacement::Ground);
+        result.register_style(BakedStyle::from_pass(shelf_pass, palette), shelf_key, LinePlacement::Ground);
     }
 
     for (run, closed_loop) in &interior_runs {
@@ -133,7 +135,7 @@ pub fn append_polygon_edges(
 }
 
 fn blueprint_pass() -> LinePass {
-    let ink = [124.0 / 255.0, 180.0 / 255.0, 238.0 / 255.0, 0.78];
+    let ink = BasemapColor::BlueprintEdge.id();
     LinePass {
         line_width_points: 0.95,
         point_width_ramp: Some(WidthRamp {
@@ -264,49 +266,14 @@ fn is_tile_border_edge(a: V2, b: V2) -> bool {
         || (a.y >= TILE_EXTENT - BORDER_EPSILON && b.y >= TILE_EXTENT - BORDER_EPSILON)
 }
 
-fn shoreline_passes(fill: &FillStyle, tile_zoom: i32) -> (u8, Option<u8>, LinePass, Option<LinePass>) {
-    let [r, g, b, a] = fill.color;
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let is_watercolor = (a - 0.996).abs() < 0.0015;
-    let is_wash = (a - 0.988).abs() < 0.0015;
-
-    let (rim_color, shelf_color) = if lum < 0.35 {
-        (
-            [blend(r, 0.56, 0.30), blend(g, 0.78, 0.30), blend(b, 0.96, 0.30), 0.64],
-            [blend(r, 0.42, 0.16), blend(g, 0.66, 0.16), blend(b, 0.86, 0.16), 0.16],
-        )
-    } else if is_watercolor {
-        (
-            [r * 0.72, g * 0.80, b * 0.90, 0.56],
-            [r * 0.84, g * 0.90, b * 0.96, 0.16],
-        )
-    } else if is_wash {
-        (
-            [r * 0.68, g * 0.76, b * 0.84, 0.54],
-            [r * 0.84, g * 0.89, b * 0.93, 0.14],
-        )
-    } else {
-        (
-            [r * 0.72, g * 0.77, b * 0.87, 0.66],
-            [r * 0.86, g * 0.90, b * 0.96, 0.18],
-        )
-    };
-
-    let sphere_rim = fill.sphere_color.map(|sc| {
-        let slum = 0.2126 * sc[0] + 0.7152 * sc[1] + 0.0722 * sc[2];
-        if slum < 0.35 {
-            [blend(sc[0], 0.56, 0.34), blend(sc[1], 0.78, 0.34), blend(sc[2], 0.96, 0.34)]
-        } else {
-            [sc[0] * 0.66, sc[1] * 0.72, sc[2] * 0.84]
-        }
-    });
-
+fn shoreline_passes(tile_zoom: i32) -> (u8, Option<u8>, LinePass, Option<LinePass>) {
+    let rim_color = BasemapColor::WaterRim.id();
+    let shelf_color = BasemapColor::WaterShelf.id();
     if tile_zoom < STREET_TILE_ZOOM {
         let rim_pass = LinePass {
             line_width_points: 0.60,
             minimum_width_points: 0.45,
             zoom_fade: ZoomFade::fade_in(4.5, 5.5),
-            sphere_color: sphere_rim,
             ..LinePass::new(OVERVIEW_RIM_KEY, rim_color, LineGeometryStyle::rounded(48.0, true, true))
         };
         return (OVERVIEW_RIM_KEY, None, rim_pass, None);
@@ -316,23 +283,17 @@ fn shoreline_passes(fill: &FillStyle, tile_zoom: i32) -> (u8, Option<u8>, LinePa
         line_width_points: 0.68,
         minimum_width_points: 0.50,
         zoom_fade: ZoomFade::NONE,
-        sphere_color: sphere_rim,
         ..LinePass::new(STREET_RIM_KEY, rim_color, LineGeometryStyle::rounded(48.0, true, true))
     };
     let shelf_pass = LinePass {
         line_width_points: 2.20,
         minimum_width_points: 0.9,
         zoom_fade: ZoomFade::NONE,
-        sphere_color: sphere_rim,
         ..LinePass::new(STREET_SHELF_KEY, shelf_color, LineGeometryStyle::rounded(84.0, true, true))
     };
     (STREET_RIM_KEY, Some(STREET_SHELF_KEY), rim_pass, Some(shelf_pass))
 }
 
-#[inline(always)]
-fn blend(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
 
 #[cfg(test)]
 mod tests {

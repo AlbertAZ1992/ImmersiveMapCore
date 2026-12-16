@@ -40,7 +40,7 @@ use crate::unification::{BakedStyle, ReadingStageResult, TileArenaMeta, unify, w
 // Measure each polygon separately, excluding courtyards. At z14 a 150-unit
 // square spans about 19 pixels on a 512-pixel tile. Coarser tiles may merge
 // whole streets, so never promote those aggregates to individual buildings.
-fn plan_key(fill: &FillStyle, ring: &Polygon, z: i32, result: &mut ReadingStageResult) -> u8 {
+fn plan_key(palette: &map_style::style::Palette, fill: &FillStyle, ring: &Polygon, z: i32, result: &mut ReadingStageResult) -> u8 {
     if fill.key != Style::FIGURE_LOW || z < 14 {
         return fill.key;
     }
@@ -51,8 +51,8 @@ fn plan_key(fill: &FillStyle, ring: &Polygon, z: i32, result: &mut ReadingStageR
     if area < 2.0 * 150.0_f64.powi(2) * 4.0_f64.powi(z - 14) {
         return fill.key;
     }
-    let Some(major) = Style::diagram_fill(fill.color, 0.0) else { return fill.key };
-    result.register_style(BakedStyle::from_fill(&major), major.key, LinePlacement::Ground);
+    let Some(major) = Style::diagram_fill(palette.get(fill.color).resolved(0.0), 0.0) else { return fill.key };
+    result.register_style(BakedStyle::from_fill(&major, palette), major.key, LinePlacement::Ground);
     major.key
 }
 
@@ -106,7 +106,7 @@ impl TileMvtParser {
     fn readers(&self) -> Readers<'_> {
         Readers {
             labels: LabelFeatureReader::new(&self.decisions, &self.style),
-            lines: LineFeatureReader::new(&self.decisions, &self.options),
+            lines: LineFeatureReader::new(&self.decisions, &self.options, &self.style.palette),
             ground: GroundFeatureReader::new(&self.style),
             buildings: BuildingFeatureReader::new(&self.options),
             trees: TreeFeatureReader::new(&self.options),
@@ -171,7 +171,7 @@ impl TileMvtParser {
                         crate::transit::append_stops(
                             fill,
                             &layer.geometry.points(&f.feature),
-                            self.style.base_colors.map,
+                            &self.style.palette,
                             &mut result,
                         );
                     }
@@ -235,11 +235,11 @@ impl TileMvtParser {
         let polygons = layer.geometry.polygons(&f.feature);
         match &f.style {
             FeatureStyle::Fill(fill) => {
-                result.register_style(BakedStyle::from_fill(fill), fill.key, LinePlacement::Ground);
+                result.register_style(BakedStyle::from_fill(fill, &self.style.palette), fill.key, LinePlacement::Ground);
                 r.trees.collect_fill(&polygons, fill, tile, result);
                 if ["water", "lake", "building", "buildings"].contains(&f.layer_name) {
                     crate::water_shore::append_polygon_edges(
-                        fill, &polygons, tile, &self.options, result,
+                        fill, &polygons, tile, &self.options, result, &self.style.palette,
                     );
                 }
                 // A fill the flattening takes stays an outline. A fill drawn
@@ -261,20 +261,20 @@ impl TileMvtParser {
                     if fill.draws_among_ground_lines {
                         parsed.make_line_class_fill();
                     }
-                    let key = plan_key(fill, polygon, tile.z, result);
+                    let key = plan_key(&self.style.palette, fill, polygon, tile.z, result);
                     result.append_ground(parsed, key, LinePlacement::Ground);
                 }
             }
             FeatureStyle::Extrusion(extrusion) => {
-                let plan = Style::extrusion_plan(extrusion);
+                let plan = Style::extrusion_plan(extrusion, &self.style.palette);
                 let ground = match plan {
                     Some(fill) => {
                         crate::water_shore::append_polygon_edges(
-                            &fill, &polygons, tile, &self.options, result,
+                            &fill, &polygons, tile, &self.options, result, &self.style.palette,
                         );
-                        BakedStyle::from_fill(&fill)
+                        BakedStyle::from_fill(&fill, &self.style.palette)
                     }
-                    None => BakedStyle::from_extrusion(extrusion),
+                    None => BakedStyle::from_extrusion(extrusion, &self.style.palette),
                 };
                 result.register_style(ground, extrusion.key, LinePlacement::Ground);
                 let building = f.facts.building();
@@ -286,7 +286,7 @@ impl TileMvtParser {
                 let keeps_quarters = self.options.keeps_quarters(tile.z);
                 // A footprint below half an 8-bit alpha step is invisible. Keep it
                 // out of the opaque ground mesh, while preserving the raised volume.
-                let footprint = extrusion.color[3] >= 0.5 / 255.0;
+                let footprint = self.style.palette.get(extrusion.color).resolved(0.0)[3] >= 0.5 / 255.0;
                 for polygon in &polygons {
                     let Some(geometry) = parse.parse_geometry(polygon, TILE_EXTENT) else { continue };
                     if !keeps_quarters
@@ -300,7 +300,7 @@ impl TileMvtParser {
                         let mut key = extrusion.key;
                         if let Some(fill) = &plan && fill.draws_among_ground_lines {
                             parsed.make_line_class_fill();
-                            key = plan_key(fill, polygon, tile.z, result);
+                            key = plan_key(&self.style.palette, fill, polygon, tile.z, result);
                         }
                         result.append_ground(parsed, key, LinePlacement::Ground);
                     }
@@ -329,7 +329,7 @@ impl TileMvtParser {
     /// Polygons filled with a stroke's colour. On a ground the flattening
     /// takes they stay outlines. The bridge overlay is never flattened.
     fn append_ground_polygons(&self, polygons: &[Polygon], pass: &LinePass, placement: LinePlacement, tile: Tile, parse: &mut ParsePolygon, result: &mut ReadingStageResult) {
-        result.register_style(BakedStyle::from_pass(pass), pass.key, placement);
+        result.register_style(BakedStyle::from_pass(pass, &self.style.palette), pass.key, placement);
         let as_outline = placement == LinePlacement::Ground && self.options.flattens_ground(tile.z);
         for polygon in polygons {
             if as_outline {

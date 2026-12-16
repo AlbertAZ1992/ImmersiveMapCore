@@ -14,11 +14,32 @@ message Range {
   optional double max = 2;
 }
 
+// How soon a changed setting shows on an open map. A field's class holds
+// for everything under it, down to a field that states its own. A setting
+// under no class is `APPLY_FRAME`. The class is the standard's promise to
+// an editor: an engine may apply a setting sooner, never later.
+enum Apply {
+  APPLY_UNSPECIFIED = 0;
+  // Read by the frame: the next frame draws by it, so a slider is live.
+  APPLY_FRAME = 1 [(literal) = "frame"];
+  // Baked into the prepared tiles: the tiles on screen stay and are
+  // prepared again behind them, each replaced as it lands.
+  APPLY_TILES = 2 [(literal) = "tiles"];
+  // What the renderer is built of: the renderer is made anew, and the map
+  // is drawn from nothing.
+  APPLY_RENDERER = 3 [(literal) = "renderer"];
+}
+
 extend google.protobuf.FieldOptions {
   // The range of a number, or of a curve's values.
   Range range = 51001;
   // The engine's `kind` of a union's variant (`CameraBoundsEdgeBehavior`).
   string variant = 51002;
+  // How soon a change of the setting shows on an open map (`Apply`).
+  Apply apply = 51003;
+  // The string names a file carried in the style file (`Asset.name`): a
+  // file that names one it does not carry is refused.
+  bool asset = 51004;
 }
 
 extend google.protobuf.OneofOptions {
@@ -31,7 +52,7 @@ extend google.protobuf.OneofOptions {
 
 extend google.protobuf.MessageOptions {
   // A message whose only content is the oneof `kind`, one variant per
-  // engine `kind`: a variant other than the default's is written whole.
+  // engine `kind`: one variant is written, whole.
   bool union = 51201;
 }
 

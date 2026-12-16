@@ -5,12 +5,11 @@ use mvt::Value;
 
 use crate::schema::default::trim_whitespaces;
 use crate::schema::{FeatureGeometry, FeatureProperties, RoadFacts, RoadStructure};
-use crate::style::default::{LayerStyles, ProtomapsBasemapTheme};
+use crate::style::default::{BasemapColor, ProtomapsBasemapTheme};
 use crate::style::{
     BaseColors, FeatureStyle, FeatureStyleContext, FillStyle, Hillshade, LabelOpacity, LineGeometryStyle, LinePass,
-    LineStyle, RoadLevel, RoadTier, TerrainOcclusion, TreePalette, VectorTileStyle, WaterNameKind, ZoomFade,
+    LineStyle, Palette, RoadLevel, RoadTier, TerrainOcclusion, TreePalette, VectorTileStyle, WaterNameKind, ZoomFade,
 };
-use crate::{Float3, Float4};
 
 /// The built-in style, for the Protomaps basemap schema (tiles version 4):
 /// the layers `earth`, `landcover`, `landuse`, `water`, `buildings`,
@@ -23,7 +22,7 @@ use crate::{Float3, Float4};
 /// policy every road feature carries, and the builders the rules share. The
 /// rules themselves are split by layer family into the modules next to it:
 /// `ground`, `buildings`, `roads` and `labels`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProtomapsBasemapDefaultMapStyle {
     pub theme: ProtomapsBasemapTheme,
 }
@@ -37,12 +36,6 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// first tile that ships it, without a fade.
     pub const ROAD_ZOOM_FADE: ZoomFade = ZoomFade::NONE;
 
-    /// The camera zoom the roads switch from the globe's look, the highway
-    /// yellow under its veil, to their own colour and alpha, at once
-    /// (`LinePass::sphere_look_until_zoom`): where the globe has finished
-    /// its unroll and the land cover is fading out (`landcover_zoom_fade`).
-    pub const ROAD_LOOK_SWITCH_ZOOM: f32 = 7.0;
-
     /// From this class priority up a road is part of the automobile network
     /// and draws in the tier above the pedestrian one: service roads sit at
     /// 45 and paths at 35 with rail between.
@@ -55,9 +48,8 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// The basemap ships the continuous `landcover` through tile z7 only,
     /// and the engine draws the z7 tiles for camera zoom 7.0 up to 8.0. The
     /// land cover and the biomes fade out over camera zoom 6.7 to 7.1,
-    /// around the globe's last tenths of the unroll and the roads' switch to
-    /// their own look (`ROAD_LOOK_SWITCH_ZOOM`), so the country view arrives
-    /// as one change. Up to zoom 7 the z6 tiles serve the view, and they
+    /// around the stops the engine's files give the roads and the night's
+    /// colours, so the country view arrives as one change. Up to zoom 7 the z6 tiles serve the view, and they
     /// carry a handful of the land use's woods and fields, so the land the
     /// cover leaves there is plainer until the z7 tiles bring them. The fade
     /// hides nothing a tile would otherwise show past it: from camera zoom 8
@@ -110,8 +102,8 @@ impl ProtomapsBasemapDefaultMapStyle {
         if !station && class != Some("ferry_terminal") {
             return None;
         }
-        let [r, g, b] = self.theme.labels.poi_categories.transport;
-        Some(FeatureStyle::Fill(FillStyle::new(Self::TRANSIT_DOT_KEY, [r, g, b, 0.95])))
+        let ink = self.color(BasemapColor::TransitDot);
+        Some(FeatureStyle::Fill(FillStyle::new(Self::TRANSIT_DOT_KEY, ink)))
     }
 
     /// The rules applied to one feature (supports both Protomaps Basemap v4
@@ -130,7 +122,7 @@ impl ProtomapsBasemapDefaultMapStyle {
         let subclass = subclass_owned.as_deref();
 
         match layer.as_str() {
-            "earth" => self.painted_style(2, |layers| layers.land, ZoomFade::NONE),
+            "earth" => self.polygon(Self::LAND_KEY, BasemapColor::Land, ZoomFade::NONE),
             "landcover" => {
                 if kind.is_some() || class.is_none() {
                     self.landcover_style(kind, z)
@@ -155,12 +147,12 @@ impl ProtomapsBasemapDefaultMapStyle {
                 }
             }
             "aeroway" => match data.geometry {
-                FeatureGeometry::Polygon => self.painted_style(21, |layers| layers.aeroway, ZoomFade::NONE),
+                FeatureGeometry::Polygon => self.polygon(21, BasemapColor::Aeroway, ZoomFade::NONE),
                 FeatureGeometry::Line => {
                     if class == Some("runway") || kind_detail == Some("runway") {
-                        self.round_line(38, self.theme.layers.aeroway, 8.0, 0.0, None)
+                        self.round_line(38, BasemapColor::Aeroway, 8.0, 0.0)
                     } else {
-                        self.round_line(37, self.theme.layers.aeroway, 3.0, 0.0, None)
+                        self.round_line(37, BasemapColor::Aeroway, 3.0, 0.0)
                     }
                 }
                 _ => FeatureStyle::Hidden,
@@ -178,7 +170,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                     // No tree stands in a pond or a river.
                     FeatureGeometry::Polygon | FeatureGeometry::Unknown => FeatureStyle::Fill(FillStyle {
                         excludes_trees: true,
-                        ..self.painted(Self::WATER_KEY, |layers| layers.water)
+                        ..self.fill(Self::WATER_KEY, BasemapColor::Water)
                     }),
                 }
             }
@@ -228,7 +220,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                     if matches!(class, Some("bridge" | "pier")) || matches!(subclass, Some("pedestrian")) {
                         return FeatureStyle::Fill(FillStyle {
                             draws_among_ground_lines: true,
-                            ..self.painted(Self::BRIDGE_DECK_KEY, |layers| layers.land)
+                            ..self.fill(Self::BRIDGE_DECK_KEY, BasemapColor::Land)
                         });
                     }
                     return FeatureStyle::Hidden;
@@ -304,53 +296,59 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// A fill whose colour is one pick from the palette: the plane's from
-    /// `layers`, the globe's from `globe_layers` where the theme has one, so
-    /// one rule colours both surfaces.
-    pub fn painted(&self, key: u8, pick: impl Fn(&LayerStyles) -> Float4) -> FillStyle {
-        FillStyle { sphere_color: self.globe_color(&pick), ..FillStyle::new(key, pick(&self.theme.layers)) }
+    /// A fill in a colour of the palette (`BasemapColor`), which holds it
+    /// as a curve of the camera zoom.
+    pub fn fill(&self, key: u8, color: BasemapColor) -> FillStyle {
+        FillStyle::new(key, self.color(color))
     }
 
-    /// A painted fill (`painted`) that fades with the camera zoom.
-    pub fn painted_style(&self, key: u8, pick: impl Fn(&LayerStyles) -> Float4, zoom_fade: ZoomFade) -> FeatureStyle {
-        FeatureStyle::Fill(FillStyle { zoom_fade, ..self.painted(key, pick) })
-    }
-
-    /// The colour a pick from the palette wears on the globe, `None` where
-    /// the theme has no globe palette (the pick's own colour then).
-    pub fn globe_color(&self, pick: impl Fn(&LayerStyles) -> Float4) -> Option<Float3> {
-        self.theme.globe_layers.as_ref().map(|globe| {
-            let color = pick(globe);
-            [color[0], color[1], color[2]]
-        })
+    /// A fill (`fill`) that fades with the camera zoom.
+    pub fn polygon(&self, key: u8, color: BasemapColor, zoom_fade: ZoomFade) -> FeatureStyle {
+        FeatureStyle::Fill(FillStyle { zoom_fade, ..self.fill(key, color) })
     }
 
     /// A world-locked line of round caps and joins, its width in tile
     /// units.
-    pub fn round_line(&self, key: u8, color: Float4, width: f64, minimum_width_points: f32, sphere_color: Option<Float3>) -> FeatureStyle {
+    pub fn round_line(&self, key: u8, color: BasemapColor, width: f64, minimum_width_points: f32) -> FeatureStyle {
         FeatureStyle::Line(LineStyle::new(LinePass {
             minimum_width_points,
-            sphere_color,
-            ..LinePass::new(key, color, LineGeometryStyle::rounded(width, true, true))
+            ..LinePass::new(key, self.color(color), LineGeometryStyle::rounded(width, true, true))
         }))
     }
 }
 
 impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
-    /// The palette's fingerprint and the rules' revision: a change to either
+    /// The theme's fingerprint, its colours left out (they are the
+    /// palette's, `palette`), and the rules' revision: a change to either
     /// re-prepares every tile.
     fn cache_fingerprint(&self) -> u32 {
         // Figure has separate low-rise ground buffers for both plans and walls.
         let f = &self.theme.features;
-        let plan = Self::diagram_fill(f.building_fill_color, f.building_edge_radius);
-        let raised_print = f.building_extrusion && plan.is_some();
+        let plan = Self::diagram_fill(f.building_fill_color.value(0.0), f.building_edge_radius);
+        let layers = &self.theme.layers;
+        let alpha = f.building_fill_color.value(0.0)[3];
+        let street_fade = !f.building_extrusion && alpha < 0.7 && layers.land.value(0.0)[0] > 0.5;
+        let commercial = layers.commercial.as_ref();
+        let civic = layers.civic.as_ref();
         let figure = plan.is_some_and(|p| p.key != Self::BLUEPRINT_FILL);
         self.theme.cache_fingerprint()
             .wrapping_add(Self::IMPLEMENTATION_REVISION)
-            .wrapping_add(u32::from(raised_print))
+            .wrapping_add(u32::from(plan.is_some()))
             .wrapping_add(2 * u32::from(figure))
+            .wrapping_add(4 * u32::from(alpha <= 0.0))
+            .wrapping_add(8 * u32::from(street_fade))
+            .wrapping_add(32 * u32::from(commercial.is_some_and(|v| v != &layers.industrial)))
+            .wrapping_add(64 * u32::from(civic.is_some_and(|v| v != &layers.industrial)))
+            .wrapping_add(128 * u32::from(commercial.is_some_and(|v| v != &layers.residential)))
+            .wrapping_add(256 * u32::from(alpha < 0.5 / 255.0))
             // Only facade tiles carry the revised roof and material keys.
             .wrapping_add(16 * u32::from(self.house_roofs()))
+    }
+
+    /// The theme's palette (`BasemapColor`): every colour the fills, the
+    /// lines and the buildings draw in.
+    fn palette(&self) -> Palette {
+        BasemapColor::palette(&self.theme)
     }
 
     /// The land, the water and the ice of the theme, where no tile paints.
@@ -365,7 +363,7 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
 
     /// The theme's darkening where the terrain hides the sky.
     fn terrain_occlusion(&self) -> TerrainOcclusion {
-        self.theme.terrain_occlusion
+        self.theme.terrain_occlusion.clone()
     }
 
     /// The theme's colours of the trees.
@@ -390,7 +388,7 @@ impl VectorTileStyle for ProtomapsBasemapDefaultMapStyle {
     /// quad only guards a tile with no earth feature (open ocean, where it
     /// lies under the water fill) and the holes an ocean's islands cut.
     fn background_style(&self, _tile_zoom: i32) -> FeatureStyle {
-        self.painted_style(1, |layers| layers.land, ZoomFade::NONE)
+        self.polygon(Self::LAND_KEY, BasemapColor::Land, ZoomFade::NONE)
     }
 
     /// The basemap ships the ocean names as points of `water` from z0, so

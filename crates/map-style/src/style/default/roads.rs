@@ -14,12 +14,11 @@
 use crate::schema::{FeatureProperties, RoadFacts, RoadStructure};
 use crate::style::default::labels::LabelBand;
 use crate::style::default::rules::parse_bool_value;
-use crate::style::default::{ProtomapsBasemapDefaultMapStyle, RoadClass, RoadLayerStyles};
+use crate::style::default::{BasemapColor, LabelPart, LabelSlot, ProtomapsBasemapDefaultMapStyle, RoadClass};
 use crate::style::{
     FeatureStyle, LabelTextStyle, LabelTypeScale, LineGeometryStyle, LinePass, LineStyle, OnewayArrowDecoration,
     RoadDecorationKind, RoadStyle, RouteShieldStyle, WidthRamp, ZoomFade,
 };
-use crate::Float4;
 
 /// One class's stroke over a country or region view, in on-screen points,
 /// so the ladder is a design decision rather than a property of the tile
@@ -123,34 +122,26 @@ impl ProtomapsBasemapDefaultMapStyle {
         tile_zoom: i32,
     ) -> FeatureStyle {
         let is_tunnel = road.structure == RoadStructure::Tunnel;
-        let roads = &self.theme.layers.roads;
         match kind {
             // A ferry route is a symbolic line like a border: a thin dashed
             // stroke in the water's colour, stated in points and held there
             // at every zoom. It crosses the river under the bridges' decks.
             Some("ferry") => {
-                // Let pigment and reflections show through the ferry stroke.
-                let mut tone = self.theme.layers.water;
-                for channel in &mut tone[..3] {
-                    *channel *= 0.76;
-                }
-                tone[3] *= 0.42;
                 return FeatureStyle::point_locked_line(
                     33,
-                    tone,
+                    self.color(BasemapColor::Ferry),
                     Self::FERRY_WIDTH_POINTS,
                     Self::FERRY_DASH_POINTS,
                     Self::FERRY_GAP_POINTS,
                     ZoomFade::OVERVIEW,
-                    None,
                 );
             }
             // One key per width: the width is part of the baked style.
             Some("aeroway") => {
                 return if kind_detail == Some("runway") {
-                    self.round_line(38, self.theme.layers.aeroway, 8.0, 0.0, None)
+                    self.round_line(38, BasemapColor::Aeroway, 8.0, 0.0)
                 } else {
-                    self.round_line(37, self.theme.layers.aeroway, 3.0, 0.0, None)
+                    self.round_line(37, BasemapColor::Aeroway, 3.0, 0.0)
                 };
             }
             Some("rail") => return self.rail_style(is_tunnel),
@@ -193,7 +184,6 @@ impl ProtomapsBasemapDefaultMapStyle {
                 road_class,
                 has_name,
                 shields,
-                Self::street_road_color(road_class, roads),
                 tile_zoom,
                 is_tunnel,
             );
@@ -209,21 +199,24 @@ impl ProtomapsBasemapDefaultMapStyle {
         // enough (about two points) for an edge to render. Below that a
         // sub-pixel casing just muddies the fill's antialiasing.
         let mut casing = tile_zoom >= 12;
-        let (fill_key, color, mut priority) = match road_class {
-            RoadClass::Motorway => (56, roads.motorway, 95),
-            RoadClass::Trunk => (54, roads.trunk, 90),
-            RoadClass::Primary => (52, roads.primary, 80),
-            RoadClass::Secondary => (50, roads.secondary, 78),
-            RoadClass::Tertiary => (48, roads.tertiary, 74),
+        // The class's tones are the palette's: its asphalt, its tunnel and
+        // its casing (`BasemapColor::Road`), the `Other` class in the minor
+        // road's.
+        let (fill_key, mut priority) = match road_class {
+            RoadClass::Motorway => (56, 95),
+            RoadClass::Trunk => (54, 90),
+            RoadClass::Primary => (52, 80),
+            RoadClass::Secondary => (50, 78),
+            RoadClass::Tertiary => (48, 74),
             RoadClass::Minor => {
                 casing = tile_zoom >= 13;
-                (44, roads.minor, 50)
+                (44, 50)
             }
             RoadClass::Service => {
                 // A parking aisle sits one step below the rest of the tier.
                 let is_parking_aisle = props.str("service") == Some("parking_aisle");
                 casing = tile_zoom >= 14;
-                (42, roads.service, if is_parking_aisle { 45 } else { 46 })
+                (42, if is_parking_aisle { 45 } else { 46 })
             }
             // Park alleys and walkways (footway, path, track): a plain strip
             // of the ground color, no kerb and no dashes. Over land it is the
@@ -233,11 +226,11 @@ impl ProtomapsBasemapDefaultMapStyle {
             // turned every path into a grey band wider than its interior.
             RoadClass::Path => {
                 casing = false;
-                (40, roads.path, 35)
+                (40, 35)
             }
             RoadClass::Other => {
                 casing = tile_zoom >= 13;
-                (43, roads.minor, 40)
+                (43, 40)
             }
         };
         // A ramp sorts one step under its parent at a junction, in the same
@@ -247,7 +240,6 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
         self.road_style(RoadSymbol {
             fill_key,
-            color,
             priority,
             casing,
             tunnel: is_tunnel,
@@ -311,8 +303,8 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         }
         let fill_key: u8 = 97;
-        let label = has_name.then(|| self.label_text_style(fill_key as i32, &self.theme.labels.road, None, false));
-        let invisible_pass = LinePass::new(fill_key, [0.0, 0.0, 0.0, 0.0], LineGeometryStyle::new(0.5));
+        let label = has_name.then(|| self.label_text_style(fill_key as i32, &self.theme.labels.road, LabelColors::slot(LabelSlot::Road), false));
+        let invisible_pass = LinePass::new(fill_key, crate::style::ColorId::TRANSPARENT, LineGeometryStyle::new(0.5));
         FeatureStyle::Road(RoadStyle {
             fill: Some(invisible_pass),
             class_priority: 1,
@@ -380,27 +372,10 @@ impl ProtomapsBasemapDefaultMapStyle {
         }
     }
 
-    /// `color` with the tunnel opacity scaled over its own alpha.
-    pub fn tunnel_tone(color: Float4) -> Float4 {
-        [color[0], color[1], color[2], color[3] * Self::TUNNEL_FILL_OPACITY]
-    }
-
     /// A fade in over the one zoom level from `start_zoom`, what a road's
     /// casing comes in with.
     pub fn class_zoom_fade(start_zoom: i32) -> ZoomFade {
         ZoomFade::fade_in(start_zoom as f64, start_zoom as f64 + 1.0)
-    }
-
-    /// The class grey the road draws in at every zoom: the same asphalt as
-    /// the street era, so no colour blends or steps on the way down.
-    pub fn street_road_color(road_class: RoadClass, roads: &RoadLayerStyles) -> Float4 {
-        match road_class {
-            RoadClass::Motorway => roads.motorway,
-            RoadClass::Trunk => roads.trunk,
-            RoadClass::Primary => roads.primary,
-            RoadClass::Secondary => roads.secondary,
-            _ => roads.tertiary,
-        }
     }
 
     /// The classes the overview era draws, with the key and the priority of
@@ -450,13 +425,9 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// through the point-locked line factory the borders use (see
     /// `FeatureStyle::point_locked_line`) but with round joins and caps, so
     /// a corridor the tiles ship in pieces reads as one continuous line.
-    /// Tunnels are the same stroke at the tunnel opacity. On the globe the
-    /// stroke wears the theme's veil (`RoadMetrics::globe_opacity`) and the
-    /// highway tones of the overview's road network (`OverviewRoadStyles`,
-    /// the main tone for the motorways and the trunks, the minor one below),
-    /// so the globe's view is one yellow net through the unroll. The yellow
-    /// under the veil holds until the land cover starts to fade, and
-    /// switches to asphalt there with no blend (`ROAD_LOOK_SWITCH_ZOOM`).
+    /// Tunnels are the same stroke at the tunnel opacity. What the stroke
+    /// wears over a country view and where it turns to asphalt are the stops
+    /// of the class's colour (`RoadLayerStyles`).
     /// `has_name` lays the road's name along it.
     #[allow(clippy::too_many_arguments)]
     pub fn overview_road_style(
@@ -465,7 +436,6 @@ impl ProtomapsBasemapDefaultMapStyle {
         road_class: RoadClass,
         has_name: bool,
         shields: Option<RouteShieldStyle>,
-        color: Float4,
         tile_zoom: i32,
         tunnel: bool,
     ) -> FeatureStyle {
@@ -474,36 +444,33 @@ impl ProtomapsBasemapDefaultMapStyle {
         // and the hairline width of a country view are the ramp's start.
         let width_points = self.theme.road_metrics.symbol_width_points.value(road_class);
         let ramp = self.road_width_ramp(road_class, 0.0);
-        let fill_color = if tunnel { Self::tunnel_tone(color) } else { color };
-        // The highway tones of the globe's palette, where the theme has one,
-        // as the overview's own network wears them.
-        let network = &self.theme.globe_layers.as_ref().unwrap_or(&self.theme.layers).overview_roads;
-        let globe_color =
-            if matches!(road_class, RoadClass::Motorway | RoadClass::Trunk) { network.major } else { network.minor };
         let geometry =
             LineGeometryStyle::rounded(Self::ramped_ribbon_width(&ramp, width_points, tile_zoom), true, true);
+        // On the road path the class's colour leaves out the stops of the
+        // country view, so a road opaque from there on draws as one.
+        let on_road_path = tile_zoom >= Self::ROAD_PATH_MINIMUM_TILE_ZOOM;
+        let color = match (on_road_path, tunnel) {
+            (false, tunnel) => BasemapColor::OverviewRoad(road_class, tunnel),
+            (true, false) => BasemapColor::Road(road_class),
+            (true, true) => BasemapColor::RoadTunnel(road_class),
+        };
         let fill = LinePass {
             // The class shows from the first tile that ships it.
             zoom_fade: Self::ROAD_ZOOM_FADE,
             line_width_points: width_points,
             point_width_world_lock_zoom: self.theme.road_metrics.world_lock_zoom,
             point_width_ramp: Some(ramp),
-            sphere_alpha: self.theme.road_metrics.globe_opacity,
-            sphere_color: Some([globe_color[0], globe_color[1], globe_color[2]]),
-            // The yellow and the veil hold past the globe's air, and switch
-            // to the road's own at once as the land cover starts to fade.
-            sphere_look_until_zoom: Some(Self::ROAD_LOOK_SWITCH_ZOOM),
-            ..LinePass::new(fill_key, fill_color, geometry)
+            ..LinePass::new(fill_key, self.color(color), geometry)
         };
         // A ground line at the coarse zooms, a road from
         // `ROAD_PATH_MINIMUM_TILE_ZOOM`: the same stroke either way, and the
         // case is what tells the engine which path draws it.
-        if tile_zoom < Self::ROAD_PATH_MINIMUM_TILE_ZOOM {
+        if !on_road_path {
             return FeatureStyle::Line(LineStyle::outlines(fill));
         }
         // The name rides the stroke on the road path, as it does from the
         // street era.
-        let label = has_name.then(|| self.label_text_style(stroke.fill_key as i32, &self.theme.labels.road, None, false));
+        let label = has_name.then(|| self.label_text_style(stroke.fill_key as i32, &self.theme.labels.road, LabelColors::slot(LabelSlot::Road), false));
         FeatureStyle::Road(RoadStyle {
             fill: Some(fill),
             class_priority: stroke.priority,
@@ -518,7 +485,6 @@ impl ProtomapsBasemapDefaultMapStyle {
     pub fn road_style(&self, symbol: RoadSymbol) -> FeatureStyle {
         let RoadSymbol {
             fill_key,
-            color,
             priority,
             casing,
             tunnel,
@@ -547,7 +513,8 @@ impl ProtomapsBasemapDefaultMapStyle {
         } else {
             Self::road_geometry(fill_ribbon_width)
         };
-        let fill_color = if tunnel { Self::tunnel_tone(color) } else { color };
+        let fill_color =
+            if tunnel { BasemapColor::RoadTunnel(road_class) } else { BasemapColor::Road(road_class) };
         let fill_pass_key = if tunnel { Self::road_tunnel_key(fill_key) } else { fill_key };
 
         // The casing is the theme's switch (`RoadMetrics::draws_casing`):
@@ -557,13 +524,6 @@ impl ProtomapsBasemapDefaultMapStyle {
         let casing_pass = (casing && !tunnel && self.theme.road_metrics.draws_casing).then(|| {
             let casing_width_points = symbol_width_points + casing_margin_points;
             let casing_width = casing_width_points as f64 * FeatureStyle::POINT_LOCKED_RIBBON_UNITS_PER_POINT;
-            let default_casing = RoadLayerStyles::default().casing;
-            let configured_casing = self.theme.layers.roads.casing;
-            let resolved_casing = if configured_casing != default_casing {
-                configured_casing
-            } else {
-                Self::road_casing_color(fill_color)
-            };
             LinePass {
                 zoom_fade: Self::class_zoom_fade(Self::CASING_MINIMUM_CAMERA_ZOOM),
                 line_width_points: casing_width_points,
@@ -571,7 +531,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 point_width_ramp: Some(casing_ramp),
                 ..LinePass::new(
                     Self::road_casing_key(fill_key),
-                    resolved_casing,
+                    self.color(BasemapColor::RoadCasing(road_class)),
                     Self::road_geometry(casing_width),
                 )
             }
@@ -581,11 +541,11 @@ impl ProtomapsBasemapDefaultMapStyle {
             line_width_points: symbol_width_points,
             point_width_world_lock_zoom: world_lock_zoom,
             point_width_ramp: Some(fill_ramp),
-            ..LinePass::new(fill_pass_key, fill_color, fill_geometry)
+            ..LinePass::new(fill_pass_key, self.color(fill_color), fill_geometry)
         };
         // The name is laid along the street's own symbol: the basemap ships
         // it on the road line, with no label layer of its own.
-        let label = has_name.then(|| self.label_text_style(fill_key as i32, &self.theme.labels.road, None, false));
+        let label = has_name.then(|| self.label_text_style(fill_key as i32, &self.theme.labels.road, LabelColors::slot(LabelSlot::Road), false));
         // The arrows of a one-way street: a paint stroke in the detail role,
         // above every fill of the tier, stamped with the arrow figure along
         // the surface segments. A tunnel carries no paint.
@@ -595,7 +555,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                     zoom_fade: Self::ROAD_MARKING_ZOOM_FADE,
                     ..LinePass::new(
                         Self::road_marking_key(fill_key),
-                        self.theme.layers.roads.marking,
+                        self.color(BasemapColor::RoadMarking),
                         LineGeometryStyle::new(Self::ROAD_MARKING_RIBBON_WIDTH),
                     )
                 }],
@@ -665,10 +625,6 @@ impl ProtomapsBasemapDefaultMapStyle {
     /// line in a tunnel (most of a subway) takes the tunnel opacity of a
     /// road, so it shows where it runs without reading as surface track.
     pub fn rail_style(&self, tunnel: bool) -> FeatureStyle {
-        let rail = self.theme.layers.roads.rail;
-        if rail[3] <= 0.0 {
-            return FeatureStyle::Hidden;
-        }
         let ribbon_width = Self::RAIL_WIDTH_POINTS as f64 * FeatureStyle::POINT_LOCKED_RIBBON_UNITS_PER_POINT;
         FeatureStyle::Road(RoadStyle {
             fill: Some(LinePass {
@@ -678,7 +634,7 @@ impl ProtomapsBasemapDefaultMapStyle {
                 dash_gap_points: Self::RAIL_GAP_POINTS,
                 ..LinePass::new(
                     if tunnel { 80 } else { 46 },
-                    if tunnel { Self::tunnel_tone(rail) } else { rail },
+                    self.color(if tunnel { BasemapColor::RailTunnel } else { BasemapColor::Rail }),
                     LineGeometryStyle::new(ribbon_width),
                 )
             }),
@@ -687,22 +643,12 @@ impl ProtomapsBasemapDefaultMapStyle {
         })
     }
 
-    /// Road border = the fill colour darkened and made fully opaque, a
-    /// border of the same hue but darker, never see-through, drawn under the
-    /// lighter fill. The step is small and uniform across the channels, so
-    /// an asphalt-grey fill keeps its neutral hue in the edge (a
-    /// channel-biased step would tint the casing against the fill) and the
-    /// edge defines the street without drawing a dark net over the city.
-    pub fn road_casing_color(fill: Float4) -> Float4 {
-        [(fill[0] - 0.13).max(0.0), (fill[1] - 0.13).max(0.0), (fill[2] - 0.13).max(0.0), 1.0]
-    }
 }
 
 /// What a street-era road is drawn from (`road_style`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoadSymbol {
     pub fill_key: u8,
-    pub color: Float4,
     pub priority: i32,
     pub casing: bool,
     pub tunnel: bool,
@@ -714,15 +660,28 @@ pub struct RoadSymbol {
     pub oneway: bool,
 }
 
+/// The colours of a label in the palette: its letters' and its halo's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelColors {
+    pub fill: BasemapColor,
+    pub stroke: BasemapColor,
+}
+
+impl LabelColors {
+    /// The colours of a slot of the theme's labels.
+    pub fn slot(slot: LabelSlot) -> LabelColors {
+        LabelColors { fill: BasemapColor::Label(slot, LabelPart::Fill), stroke: BasemapColor::Label(slot, LabelPart::Stroke) }
+    }
+}
+
 impl ProtomapsBasemapDefaultMapStyle {
-    /// The text style of an appearance under a key, with the colours of
-    /// `globe_appearance` as what the label wears on the globe where one is
-    /// given.
+    /// The text style of an appearance under a key, in the palette's
+    /// `colors`.
     pub fn label_text_style(
         &self,
         key: i32,
         appearance: &crate::style::default::LabelAppearance,
-        globe_appearance: Option<&crate::style::default::LabelAppearance>,
+        colors: LabelColors,
         is_point_of_interest: bool,
     ) -> LabelTextStyle {
         LabelTextStyle {
@@ -732,11 +691,9 @@ impl ProtomapsBasemapDefaultMapStyle {
             letter_spacing_em: appearance.letter_spacing_em,
             opacity: appearance.opacity,
             is_point_of_interest,
-            sphere_fill_color: globe_appearance.map(|globe| globe.fill_color),
-            sphere_stroke_color: globe_appearance.map(|globe| globe.stroke_color),
             ..LabelTextStyle::new(
-                appearance.fill_color,
-                appearance.stroke_color,
+                self.color(colors.fill),
+                self.color(colors.stroke),
                 appearance.halo_em,
                 LabelTypeScale::clamped(appearance.size_points),
                 appearance.weight,

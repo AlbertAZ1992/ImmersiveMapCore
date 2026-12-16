@@ -1,0 +1,13 @@
+[package]
+name = "system-glyphs"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The glyphs of the system's fonts as a host without glyph ids gives them: the map's text cut into pieces a host measures and draws whole, in every script the system has a font for."
+
+[dependencies]
+map-style = { path = "../map-style" }
+text-layout = { path = "../text-layout" }
+# A line cut into characters with their marks, and the order of the runs that read from the right.
+unicode-segmentation = "1"
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }

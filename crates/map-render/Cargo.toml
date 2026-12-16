@@ -11,11 +11,19 @@ map-frame = { path = "../map-frame" }
 map-geo = { path = "../map-geo" }
 map-visibility = { path = "../map-visibility" }
 map-style = { path = "../map-style" }
+# The .imstyle file the settings are read from, the day and the night among them.
+map-style-file = { path = "../map-style-file" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 map-shaders = { path = "../map-shaders" }
 pmtiles = { path = "../pmtiles" }
 tile-parse = { path = "../tile-parse" }
+# When a tile that failed is asked for again.
+tile-loading = { path = "../tile-loading" }
 # The glyphs the label atlases carry, which the parse lays labels out in.
 text-layout = { path = "../text-layout" }
+# The pieces of text a host's fonts measure and draw, for the text in every script.
+system-glyphs = { path = "../system-glyphs" }
 # The tiles' gzip, and their archive read over HTTP range requests.
 flate2 = "1.1"
 ureq = "3"

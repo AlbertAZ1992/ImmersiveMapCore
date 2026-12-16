@@ -44,17 +44,20 @@ use std::time::{Duration, Instant};
 
 use map_frame::planner::{self, NoRelief, Placement, PlannerInput, Rules, Slot, T};
 use map_geo::matrix;
+use tile_loading::retry::{FailureReason, TileRetryController};
 use tile_parse::unification::{GroundStyleRun, RUN_ALPHA_OPAQUE, RUN_FLATTENED, RUN_LINES_CLASS};
 use wgpu::util::DeviceExt;
 
 use super::buildings::{self, BuildingPipelines, BuildingSource, ExtrusionRise};
-use super::loader::TileStyle;
+use super::trees::{self, TreeModelMesh, TreePipelines};
+use map_style::style::default::ProtomapsBasemapMapStyle;
 use super::pipelines::SphereTileClass;
-use crate::scene::ExtrusionSettings;
+use crate::scene::{ExtrusionSettings, SceneLightSettings, TreeSettings};
 use crate::globe::{self, GlobeFrameConstants, GlobeLight, GlobeLightSettings};
 use map_camera::SurfaceMode;
 use tile_parse::unification::RUN_SPHERE_VEILED;
 use super::gpu::{GpuGeometryLayer, GpuTile, ROAD_ROLES, ROAD_STRUCTURES, RoadLayerPass, create_gpu_tile, road_layer_pass, style_fade_progress};
+use crate::labels::system_glyphs::{GlyphLease, SystemGlyphAtlas};
 use super::loader::{LabelSettings, Outcome, ParseSettings, TileKey, TileLoader, key};
 use super::pipelines::{self, FlatTileClass, FlatTilePipelines, stencil};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
@@ -93,8 +96,6 @@ mod depth_rank {
     pub const ROAD_EDGE_LINE_ALPHA: f32 = 0.5;
 }
 
-/// How long a tile that could not be fetched waits before it is asked for again.
-const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// The GPU bytes the resident tiles may hold before the least recently drawn go.
 const RESIDENT_BYTE_BUDGET: u64 = 192 << 20;
 /// The tiles subdivided for the sphere: their roads are baked into the lines class (`ground-subdivision.ts`).
@@ -128,6 +129,8 @@ struct Resident {
     last_used: u64,
     /// Parsed in a style the map has left: drawn until its replacement lands, and asked for again.
     stale: bool,
+    /// The tile's hold of its glyphs in the system's atlas, given back when it goes.
+    _glyphs: Option<GlyphLease>,
 }
 
 /// One draw on the globe: a span of a source's ground layer in a sphere class.
@@ -142,18 +145,11 @@ struct SphereDraw {
     stencil: u32,
 }
 
-/// The two caps' colours, north and south (`GlobeCapPalette`): the style's
-/// base colours, each made opaque, as the planet past the last tile row.
-fn cap_colors(style: TileStyle) -> [[f32; 4]; 2] {
+/// The style's palette: the colours its tiles and labels name by place,
+/// resolved for each frame (`TilePaletteRenderSubsystem`).
+pub fn style_palette(style: &ProtomapsBasemapMapStyle) -> map_style::style::Palette {
     use map_style::style::AnyMapStyle;
-    use map_style::style::default::ProtomapsBasemapMapStyle;
-    let map_style = match style {
-        TileStyle::Day => ProtomapsBasemapMapStyle::default(),
-        TileStyle::Night => ProtomapsBasemapMapStyle::night(),
-    };
-    let base = AnyMapStyle::new(&map_style).vector_tile_style().base_colors();
-    let opaque = |color: [f32; 4]| [color[0], color[1], color[2], 1.0];
-    [opaque(base.north_cap), opaque(base.south_cap)]
+    AnyMapStyle::new(style).palette().clone()
 }
 
 /// A tile's grid on the GPU (`RasterTileGridMesh`).
@@ -225,6 +221,14 @@ struct BuildingDraw {
     stencil: u32,
 }
 
+/// A tile's trees in the frame: its uniform slot and the runs of its instances drawn.
+struct TreeDraw {
+    tile: TileKey,
+    slot: u32,
+    ranges: Vec<(u32, u32)>,
+    stencil: u32,
+}
+
 /// What the tiles did in the last frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TileStats {
@@ -238,11 +242,18 @@ pub struct TileStats {
     pub draws: usize,
     /// The tiles whose buildings stand in the frame, in view or not.
     pub buildings: usize,
+    /// The trees drawn in the frame: instances, after the thinning and the quarters out of view.
+    pub trees: usize,
     /// The labels of the resident tiles: the screen labels' placement records, the road names and the names painted on the map.
     pub labels: usize,
     /// Tiles that landed in this frame, and the slowest one's load in seconds.
     pub landed: usize,
     pub slowest_load: f64,
+    /// The pictures of the system's glyphs drawn into their atlas for the
+    /// tiles that landed in this frame, and the seconds those tiles'
+    /// glyphs took on the loader's threads, drawing included.
+    pub glyphs_drawn: usize,
+    pub glyph_seconds: f64,
     /// Tiles wanted or on their way.
     pub loading: bool,
 }
@@ -251,11 +262,16 @@ pub struct FlatTilesSubsystem {
     device: wgpu::Device,
     /// Where the frame's label sources go for the labels, when the map draws them.
     label_sources: Option<SharedLabelSources>,
+    /// Where the frame's building rise goes for the labels on the roofs.
+    building_rise: Option<buildings::SharedBuildingRise>,
+    /// The atlas of the system's glyphs, when the text is set with the host's fonts.
     pipelines: FlatTilePipelines,
     loader: TileLoader,
     resident: HashMap<TileKey, Resident>,
-    /// Tiles that could not be read: when, and whether another try could help.
-    failed: HashMap<TileKey, (Instant, bool)>,
+    /// The tiles that could not be read, and when each is asked for again.
+    retry: TileRetryController<TileKey>,
+    /// Where the retry windows' seconds are counted from.
+    started: Instant,
     previous: Vec<Placement>,
     use_clock: u64,
 
@@ -271,7 +287,10 @@ pub struct FlatTilesSubsystem {
     morph: bool,
     /// The polar caps, north and south, and their colours.
     caps: [GridMesh; 2],
-    cap_colors: [[f32; 4]; 2],
+    /// The style's tree colours, which the trees' frame reads.
+    tree_palette: map_style::style::TreePalette,
+    /// The buffer the frame's palette is written to.
+    palette_buffer: wgpu::Buffer,
     /// Whether the plane's horizon backdrop is laid (off for the debug view of uncovered ground).
     lays_backdrop: bool,
     /// Whether the far rings' targets are drawn (off: the debug measure of what they cost).
@@ -299,6 +318,23 @@ pub struct FlatTilesSubsystem {
     extrusion: ExtrusionSettings,
     rise: ExtrusionRise<buildings::Square>,
     building_draws: Vec<BuildingDraw>,
+    /// The trees: their pipeline, the model (none when the host ships none,
+    /// or it does not read), their frame, the tiles' uniform slots, their
+    /// settings, the sun they are lit by and their own rise.
+    tree_pipelines: TreePipelines,
+    tree_model: Option<TreeModelMesh>,
+    tree_frame_buffer: wgpu::Buffer,
+    tree_tiles: wgpu::Buffer,
+    tree_tiles_group: wgpu::BindGroup,
+    tree_slots: Vec<u8>,
+    tree_settings: TreeSettings,
+    light: SceneLightSettings,
+    /// The sun on the globe.
+    globe_light: GlobeLightSettings,
+    tree_rise: ExtrusionRise<buildings::Square>,
+    tree_draws: Vec<TreeDraw>,
+    /// The model's level of detail this frame, 0 the near one.
+    tree_level: usize,
     /// Where the roads' draws start in `draws`.
     roads_start: usize,
     stats: TileStats,
@@ -324,6 +360,17 @@ fn texel(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, value: [u8; 4]
 
 fn draws_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tile draws"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] })
+}
+
+/// The trees' tile uniforms, `slots` of them, and their group, bound at a slot's offset per draw.
+fn tree_tiles(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, slots: u64) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("tree tiles"), size: slots.max(1) * trees::TREE_TILE_SLOT_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tree tiles"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buffer, offset: 0, size: wgpu::BufferSize::new(trees::TREE_TILE_BYTES) }) }],
+    });
+    (buffer, group)
 }
 
 fn draws_buffer(device: &wgpu::Device, records: u64) -> wgpu::Buffer {
@@ -410,6 +457,19 @@ impl FlatTilesSubsystem {
         self.label_sources = Some(sources);
     }
 
+    /// Has the frame's building rise written to `rise` as the buildings are
+    /// planned, for the labels standing on their roofs.
+    pub fn share_building_rise(&mut self, rise: buildings::SharedBuildingRise) {
+        self.building_rise = Some(rise);
+    }
+
+    /// Has the glyphs of the tiles' names drawn into the system's atlas
+    /// by the loader's threads, before each tile lands: the loader sets the
+    /// text with its fonts.
+    pub fn use_system_glyphs(&mut self, atlas: SystemGlyphAtlas) {
+        self.loader.use_system_glyphs(atlas);
+    }
+
     /// The world's frame bindings, its layout and its group: the camera,
     /// the ground fog and the globe, which what lies on the ground (the
     /// names painted on the map) is drawn with as the ground is.
@@ -417,8 +477,11 @@ impl FlatTilesSubsystem {
         (self.pipelines.frame_layout.clone(), self.frame_group.clone())
     }
 
-    /// The tiles of `loader`, drawn for `formats`, the globe's in the clip-distance variant `clip_distances` says the device runs.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader, clip_distances: bool) -> FlatTilesSubsystem {
+    /// The tiles of `loader`, drawn for `formats`, the globe's in the
+    /// clip-distance variant `clip_distances` says the device runs, the
+    /// trees standing in them with `tree_model` (`map_assets::TREE_MODEL`
+    /// as the host ships it; none without, or with a model that does not read).
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, formats: FrameFormats, loader: TileLoader, clip_distances: bool, tree_model: Option<&[u8]>, settings: &crate::settings::MapSettings) -> FlatTilesSubsystem {
         let pipelines = FlatTilePipelines::new(device, formats, clip_distances);
         let camera_buffer = zeroed_uniform(device, "tile camera", pipelines::CAMERA_BYTES);
         let overview_fade_buffer = zeroed_uniform(device, "tile overview fade", pipelines::OVERVIEW_FADE_BYTES);
@@ -445,6 +508,13 @@ impl FlatTilesSubsystem {
         fn buffer(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
         }
+        // The frame's palette, written each frame in `update`.
+        let palette_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tile palette"),
+            size: pipelines::PALETTE_CAPACITY as u64 * pipelines::PALETTE_COLOR_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tile frame"),
             layout: &pipelines.frame_layout,
@@ -458,6 +528,7 @@ impl FlatTilesSubsystem {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&linear) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&shadow_map) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&comparison) },
+                buffer(9, &palette_buffer),
             ],
         });
         // The relief's empty group (`GroundReliefGpu.bindEmpty`): every class's layout carries it.
@@ -507,18 +578,24 @@ impl FlatTilesSubsystem {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&comparison) },
                 buffer(5, &fog_buffer),
                 buffer(6, &tree_frame_buffer),
+                buffer(7, &palette_buffer),
             ],
         });
         let no_lifts = device.create_buffer(&wgpu::BufferDescriptor { label: Some("building lifts empty"), size: 4, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         let lift_uniform = zeroed_uniform(device, "building lift", buildings::BUILDING_LIFT_UNIFORM_BYTES);
         let empty_lifts = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("building lifts empty"), layout: &building_pipelines.lifts_layout, entries: &[buffer(0, &no_lifts), buffer(1, &lift_uniform)] });
-        FlatTilesSubsystem {
+        let tree_pipelines = TreePipelines::new(device, formats, &building_pipelines.standing_frame_layout);
+        let tree_model = tree_model.and_then(|bytes| TreeModelMesh::new(device, bytes).map_err(|why| log::warn!("no trees: the tree model is malformed: {why}")).ok());
+        let (tree_tiles, tree_tiles_group) = tree_tiles(device, &tree_pipelines.tile_layout, 16);
+        let mut subsystem = FlatTilesSubsystem {
             device: device.clone(),
             label_sources: None,
+            building_rise: None,
             pipelines,
             loader,
             resident: HashMap::new(),
-            failed: HashMap::new(),
+            retry: TileRetryController::default(),
+            started: Instant::now(),
             previous: Vec::new(),
             use_clock: 0,
             camera_buffer,
@@ -527,7 +604,8 @@ impl FlatTilesSubsystem {
             globe_buffer,
             grids: HashMap::new(),
             caps,
-            cap_colors: cap_colors(TileStyle::Day),
+            tree_palette: super::loader::tree_palette(&settings.style),
+            palette_buffer,
             lays_backdrop: true,
             draws_far_rings: true,
             cap_records: None,
@@ -546,12 +624,27 @@ impl FlatTilesSubsystem {
             standing_group,
             building_fog_buffer,
             empty_lifts,
-            extrusion: ExtrusionSettings::default(),
+            extrusion: settings.scene.extrusion,
             rise: ExtrusionRise::new(),
             building_draws: Vec::new(),
+            tree_pipelines,
+            tree_model,
+            tree_frame_buffer,
+            tree_tiles,
+            tree_tiles_group,
+            tree_slots: Vec::new(),
+            tree_settings: settings.scene.trees,
+            light: settings.scene.light,
+            globe_light: settings.scene.globe_light.clone(),
+            tree_rise: ExtrusionRise::new(),
+            tree_draws: Vec::new(),
+            tree_level: 0,
             roads_start: 0,
             stats: TileStats::default(),
-        }
+        };
+        // The tiles stand trees once there is a model to draw them with.
+        subsystem.set_trees(settings.scene.trees);
+        subsystem
     }
 
     pub fn stats(&self) -> TileStats {
@@ -578,12 +671,31 @@ impl FlatTilesSubsystem {
         self.extrusion = extrusion;
     }
 
-    /// Whether buildings are rising out of the ground: an animation, frames keep coming until it ends.
-    pub fn is_rising(&self) -> bool {
-        self.rise.is_animating()
+    /// The trees' zooms, density and count a tile. A change of the count, or
+    /// turning them on or off, parses the tiles again, as `set_style` does.
+    pub fn set_trees(&mut self, trees: TreeSettings) {
+        self.tree_settings = trees;
+        let trees_maximum_per_tile = if trees.is_enabled && self.tree_model.is_some() { trees.maximum_per_tile.max(0) } else { 0 };
+        let settings = ParseSettings { trees_maximum_per_tile, ..self.loader.parse_settings() };
+        self.set_parse_settings(settings);
     }
 
-    pub fn set_style(&mut self, style: TileStyle) {
+    /// The sun the trees are lit by.
+    pub fn set_light(&mut self, light: SceneLightSettings) {
+        self.light = light;
+    }
+
+    /// The sun on the globe.
+    pub fn set_globe_light(&mut self, light: GlobeLightSettings) {
+        self.globe_light = light;
+    }
+
+    /// Whether buildings or trees are rising out of the ground: an animation, frames keep coming until it ends.
+    pub fn is_rising(&self) -> bool {
+        self.rise.is_animating() || self.tree_rise.is_animating()
+    }
+
+    pub fn set_style(&mut self, style: ProtomapsBasemapMapStyle) {
         let settings = ParseSettings { style, ..self.loader.parse_settings() };
         self.set_parse_settings(settings);
     }
@@ -601,11 +713,11 @@ impl FlatTilesSubsystem {
 
     fn set_parse_settings(&mut self, settings: ParseSettings) {
         let revision = self.loader.style_revision();
-        let style = settings.style;
+        let style = settings.style.clone();
         if self.loader.set_parse_settings(settings) == revision {
             return;
         }
-        self.cap_colors = cap_colors(style);
+        self.tree_palette = super::loader::tree_palette(&style);
         for resident in self.resident.values_mut() {
             // A tile the archive does not have is missing in every style.
             if resident.gpu.is_some() {
@@ -613,7 +725,30 @@ impl FlatTilesSubsystem {
             }
         }
         // A tile that failed may well parse with other settings.
-        self.failed.clear();
+        self.retry.reset();
+    }
+
+    /// The retry windows' clock, in seconds.
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// How long until a tile that failed may be asked for again, `None`
+    /// with no tile waiting. A tile is asked for by the frame that wants
+    /// it, so a host that draws on demand draws one frame then: without it
+    /// the hole stays until the next gesture. Read after a frame, which
+    /// keeps the windows of the tiles it wanted and no others.
+    pub fn retry_after(&mut self) -> Option<Duration> {
+        let now = self.now();
+        self.retry.earliest_next_retry(now).map(|at| Duration::from_secs_f64((at - now).max(0.0)))
+    }
+
+    /// The network is back after being away: the tiles whose request never
+    /// reached a server are asked for by the next frame, without waiting
+    /// out a pause that has grown while the device was offline. Returns
+    /// whether there were any: the host draws a frame then.
+    pub fn network_returned(&mut self) -> bool {
+        self.retry.retry_network_failures_now()
     }
 
     /// Whether the loader has tiles to bring in: the host draws again when they land.
@@ -625,7 +760,10 @@ impl FlatTilesSubsystem {
     fn take_landed(&mut self) {
         self.stats.landed = 0;
         self.stats.slowest_load = 0.0;
+        self.stats.glyphs_drawn = 0;
+        self.stats.glyph_seconds = 0.0;
         let revision = self.loader.style_revision();
+        let now = self.now();
         for landed in self.loader.landed() {
             let tile_key = key(landed.tile);
             // Parsed in a style the map has left: a stand-in where nothing is held, else of no use.
@@ -634,23 +772,28 @@ impl FlatTilesSubsystem {
                 continue;
             }
             match landed.outcome {
-                Outcome::Ready(prepared) => match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &self.building_pipelines.styles_layout, &prepared.arena, prepared.meta) {
-                    Ok(gpu) => {
-                        self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale });
-                        self.failed.remove(&tile_key);
+                Outcome::Ready(mut prepared) => {
+                    // The names' glyphs were held and drawn by the loader's thread, their vertices moved to them.
+                    let glyphs = prepared.glyphs.take();
+                    self.stats.glyphs_drawn += prepared.glyphs_drawn;
+                    self.stats.glyph_seconds += prepared.glyph_seconds;
+                    match create_gpu_tile(&self.device, &self.pipelines.styles_layout, &self.building_pipelines.styles_layout, &prepared.arena, prepared.meta) {
+                        Ok(gpu) => {
+                            self.resident.insert(tile_key, Resident { gpu: Some(gpu), last_used: self.use_clock, stale, _glyphs: glyphs });
+                            self.retry.register_success(&tile_key, now);
+                        }
+                        Err(why) => {
+                            log::warn!("tile {tile_key:?} is unreadable: {}", why.0);
+                            self.retry.register_failure(tile_key, FailureReason::ParseFailed, now);
+                        }
                     }
-                    Err(why) => {
-                        log::warn!("tile {tile_key:?} is unreadable: {}", why.0);
-                        self.failed.insert(tile_key, (Instant::now(), false));
-                    }
-                },
+                }
                 Outcome::Missing => {
-                    self.resident.insert(tile_key, Resident { gpu: None, last_used: self.use_clock, stale: false });
+                    self.resident.insert(tile_key, Resident { gpu: None, last_used: self.use_clock, stale: false, _glyphs: None });
                 }
                 Outcome::Failed(error) => {
-                    let retry = matches!(error, super::archive::ArchiveError::Unreachable(_));
                     log::warn!("tile {tile_key:?}: {error}");
-                    self.failed.insert(tile_key, (Instant::now(), retry));
+                    self.retry.register_failure(tile_key, error.failure_reason(), now);
                 }
             }
             self.stats.landed += 1;
@@ -660,18 +803,20 @@ impl FlatTilesSubsystem {
 
     /// Asks the loader for the targets not in yet, or in only as stale stand-ins, in the coverage's order.
     fn want(&mut self, targets: &[(Slot, Rules)]) {
-        let now = Instant::now();
+        let now = self.now();
         let mut seen = std::collections::HashSet::new();
-        let wanted: Vec<T> = targets
+        let mut wanted: Vec<T> = targets
             .iter()
             .map(|(slot, _)| slot.tile)
             .filter(|tile| seen.insert(key(*tile)))
             .filter(|tile| self.resident.get(&key(*tile)).is_none_or(|resident| resident.stale))
-            .filter(|tile| match self.failed.get(&key(*tile)) {
-                Some(&(when, retry)) => retry && now.duration_since(when) >= RETRY_AFTER,
-                None => true,
-            })
             .collect();
+        // Nothing has failed nearly always, and then no tile is asked about.
+        if !self.retry.is_idle() {
+            // A tile the camera has left keeps no window: it would wake a frame that does not want it.
+            self.retry.retain_only(|tile| seen.contains(tile), now);
+            wanted.retain(|tile| !self.retry.should_block(&key(*tile), now));
+        }
         self.loader.want(wanted);
     }
 
@@ -872,10 +1017,15 @@ impl FlatTilesSubsystem {
         // style's anchor zoom of 16), so one constant serves every tile.
         let meters_to_world_z = (flat.render_map_size / (4096.0 * 65536.0)) as f32;
         let ceiling = buildings::standing_ceiling(flat.render_map_size);
+        let mut coverage = self.building_rise.as_ref().map(|_| buildings::BuildingRiseCoverage::default());
         for placement in planned {
             let Some(extruded) = self.resident.get(&key(placement.tile)).and_then(|resident| resident.gpu.as_ref()).and_then(|gpu| gpu.extruded.as_ref()) else {
                 continue;
             };
+            // The roofs' labels stand on every quarter the tile draws, in view or not.
+            if let Some(coverage) = &mut coverage {
+                coverage.add(placement.tile, placement.quarters, self.rise.height_scale(&buildings::square(placement.tile, placement.wrap), context.time_seconds));
+            }
             let [ox, oy, size] = flat.tile_origin_and_size(placement.tile.x, placement.tile.y, placement.tile.z, placement.wrap);
             let quarters = buildings::visible_quarters(&context.view.camera.projection_view, ox, oy, size, ceiling, placement.quarters, extruded.by_quarters());
             // Kept off zero while the tile draws: the roofs' normals come out of the scaled matrix.
@@ -893,6 +1043,116 @@ impl FlatTilesSubsystem {
             self.building_draws.push(BuildingDraw { tile: key(placement.tile), quarters, instance, stencil: stencil::reference(placement.tile.z) | stencil::SURFACE_MASK_BIT });
         }
         self.stats.buildings = keys.len();
+        if let (Some(shared), Some(coverage)) = (&self.building_rise, coverage) {
+            *shared.lock().expect("the building rise") = coverage;
+        }
+    }
+
+    /// The trees of the frame's placements on the plane (`TreeSubsystem.update`):
+    /// the building coverage of the tiles with trees from the trees' zoom,
+    /// each tile's rise, the quarters in the camera's view, thinned below
+    /// the full-density zoom. None without a model, off the trees' zoom and
+    /// on the globe, and the rise forgets them.
+    fn record_trees(&mut self, context: &FrameContext, placements: &[Placement]) {
+        self.tree_draws.clear();
+        self.tree_slots.clear();
+        let Some(model) = &self.tree_model else {
+            self.stats.trees = 0;
+            return;
+        };
+        let settings = self.tree_settings;
+        let zoom = context.planning_zoom;
+        let is_raised = settings.is_enabled && !self.sphere && zoom >= settings.minimum_zoom;
+        let deepest = self.loader.max_zoom().map_or(buildings::PROVISIONAL_DEEPEST_ZOOM, i32::from);
+        let floor = buildings::minimum_draw_zoom(settings.minimum_zoom, deepest);
+        let sources: Vec<BuildingSource> = if is_raised {
+            placements
+                .iter()
+                .filter_map(|placement| {
+                    let trees = self.resident.get(&key(placement.source))?.gpu.as_ref()?.trees.as_ref()?;
+                    Some(BuildingSource { tile: placement.source, wrap: placement.place_in.wrap, by_quarters: trees.quarter_starts.len() == buildings::QUARTER_COUNT + 1 })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let planned = buildings::plan(&sources, floor);
+        let keys: Vec<buildings::Square> = planned.iter().map(|placement| buildings::square(placement.tile, placement.wrap)).collect();
+        self.tree_rise.advance(&keys, context.time_seconds, self.extrusion.rise_seconds, buildings::squares_overlap);
+        // All of a tile's trees from the full-density zoom, halving with every zoom below it.
+        let share = 2f64.powf(zoom - settings.full_density_zoom).min(1.0) as f32;
+        self.tree_level = if zoom >= settings.near_detail_zoom { 0 } else { 1 };
+        let flat = &context.view.presentation.flat;
+        let ceiling = buildings::standing_ceiling(flat.render_map_size);
+        let mut drawn = 0;
+        for placement in planned {
+            let square = buildings::square(placement.tile, placement.wrap);
+            let rise = self.tree_rise.height_scale(&square, context.time_seconds);
+            if rise <= 0.0 {
+                continue;
+            }
+            let Some(trees) = self.resident.get(&key(placement.tile)).and_then(|resident| resident.gpu.as_ref()).and_then(|gpu| gpu.trees.as_ref()) else {
+                continue;
+            };
+            let [ox, oy, size] = flat.tile_origin_and_size(placement.tile.x, placement.tile.y, placement.tile.z, placement.wrap);
+            let quarters = buildings::visible_quarters(&context.view.camera.projection_view, ox, oy, size, ceiling, placement.quarters, trees.quarter_starts.len() == buildings::QUARTER_COUNT + 1);
+            if quarters == 0 {
+                continue;
+            }
+            let ranges = trees::instance_ranges(trees.count, &trees.quarter_starts, quarters, share);
+            if ranges.is_empty() {
+                continue;
+            }
+            drawn += ranges.iter().map(|(start, end)| (end - start) as usize).sum::<usize>();
+            let slot = self.tree_draws.len() as u32;
+            self.tree_slots.extend_from_slice(&trees::tree_tile_bytes([ox, oy], size, rise, model.contents.height_metres));
+            self.tree_slots.resize((slot as usize + 1) * trees::TREE_TILE_SLOT_BYTES as usize, 0);
+            self.tree_draws.push(TreeDraw { tile: key(placement.tile), slot, ranges, stencil: stencil::reference(placement.tile.z) | stencil::SURFACE_MASK_BIT });
+        }
+        self.stats.trees = drawn;
+    }
+
+    /// The trees' tile uniforms and their frame, once a frame.
+    fn write_trees(&mut self, queue: &wgpu::Queue, zoom: f64) {
+        let Some(model) = &self.tree_model else { return };
+        if self.tree_draws.is_empty() {
+            return;
+        }
+        let slots = self.tree_draws.len() as u64;
+        if slots * trees::TREE_TILE_SLOT_BYTES > self.tree_tiles.size() {
+            (self.tree_tiles, self.tree_tiles_group) = tree_tiles(&self.device, &self.tree_pipelines.tile_layout, slots.next_power_of_two());
+        }
+        queue.write_buffer(&self.tree_tiles, 0, &self.tree_slots);
+        queue.write_buffer(&self.tree_frame_buffer, 0, &trees::tree_frame_bytes(self.light.direction, &self.tree_palette, zoom, &model.contents));
+    }
+
+    /// The trees into the world pass after the buildings: the model's level,
+    /// instanced over each run of a tile's trees.
+    fn encode_trees(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(model) = &self.tree_model else { return };
+        if self.tree_draws.is_empty() {
+            return;
+        }
+        let level = model.contents.level(self.tree_level);
+        let vertices = u64::from(level.vertex_offset);
+        let indices = u64::from(level.index_offset);
+        pass.set_pipeline(&self.tree_pipelines.tree);
+        pass.set_bind_group(0, &self.standing_group, &[]);
+        pass.set_vertex_buffer(0, model.buffer.slice(vertices..vertices + u64::from(level.vertex_count) * trees::TreeModelContents::VERTEX_STRIDE));
+        pass.set_index_buffer(model.buffer.slice(indices..indices + u64::from(level.index_count) * 2), wgpu::IndexFormat::Uint16);
+        for draw in &self.tree_draws {
+            let Some(tree_geometry) = self.resident.get(&draw.tile).and_then(|resident| resident.gpu.as_ref()).and_then(|gpu| gpu.trees.as_ref().map(|trees| (gpu, trees))) else { continue };
+            let (gpu, geometry) = tree_geometry;
+            pass.set_bind_group(1, &self.tree_tiles_group, &[draw.slot * trees::TREE_TILE_SLOT_BYTES as u32]);
+            pass.set_stencil_reference(draw.stencil);
+            // Each run bound from its first tree, so no draw needs a first instance (not every GL device has one).
+            for &(start, end) in &draw.ranges {
+                let from = geometry.byte_offset + u64::from(start) * trees::TREE_INSTANCE_STRIDE;
+                let to = geometry.byte_offset + u64::from(end) * trees::TREE_INSTANCE_STRIDE;
+                pass.set_vertex_buffer(1, gpu.buffer.slice(from..to));
+                pass.draw_indexed(0..level.index_count, 0, 0..end - start);
+            }
+        }
     }
 
     /// The buildings into the world pass, one draw a run of quarters, back faces culled.
@@ -1212,8 +1472,8 @@ impl RenderSubsystem for FlatTilesSubsystem {
         self.cap_records = None;
         if self.sphere {
             self.record_sphere_draws(context, &placements);
-            // The caps' records: each its colour in the first row.
-            let cap_colors = self.cap_colors;
+            // The caps' records: each its colour in the first row, made opaque, as the planet past the last tile row.
+            let cap_colors = [context.base_colors.north_cap, context.base_colors.south_cap].map(|color| [color[0], color[1], color[2], 1.0]);
             self.cap_records = Some(cap_colors.map(|color| {
                 let instance = (self.records.len() as u64 / pipelines::TILE_DRAW_BYTES) as u32;
                 let mut values = [0.0f32; 20];
@@ -1233,13 +1493,14 @@ impl RenderSubsystem for FlatTilesSubsystem {
             self.record_draws(context, &placements);
         }
         self.record_buildings(context, &placements);
+        self.record_trees(context, &placements);
         if let Some(shared) = &self.label_sources {
             let sources = label_sources(&placements, |tile| self.resident.get(&key(tile)).and_then(|resident| resident.gpu.as_ref()).map(|gpu| gpu.labels.clone()));
             *shared.lock().expect("the label sources") = sources;
         }
         self.stats.placements = placements.len();
         self.stats.far_targets = far_targets;
-        self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len() + self.building_draws.len();
+        self.stats.draws = self.draws.len() + self.placement_draws.len() + self.sphere_draws.len() + self.sphere_marks.len() + self.building_draws.len() + self.tree_draws.len();
         self.stats.loading = self.loader.is_busy();
         self.previous = placements;
 
@@ -1256,10 +1517,12 @@ impl RenderSubsystem for FlatTilesSubsystem {
         // the hand-over of its look to the plane's at the geometry's.
         let gpu_camera = matrix::multiply(&map_camera::RenderCamera::gpu_clip_depth_adjustment(), &view.camera.projection_view);
         let globe_uniform = presentation.globe;
-        let light_settings = GlobeLightSettings::default();
-        let light = GlobeLight::resolve(&light_settings, globe::sun_world_direction(&light_settings, &globe_uniform), presentation.surface_mode, presentation.transition, presentation.camera_state.zoom);
+        let light = GlobeLight::resolve(&self.globe_light, globe::sun_world_direction(&self.globe_light, &globe_uniform), presentation.surface_mode, presentation.transition, presentation.camera_state.zoom);
         let constants = GlobeFrameConstants::new(&globe_uniform, &gpu_camera);
         queue.write_buffer(&self.globe_buffer, 0, &globe::globe_frame_bytes(&globe_uniform, &constants, &light, context.globe_handover));
+        // The frame's palette, as the labels read it too.
+        let colors = &context.palette[..context.palette.len().min(pipelines::PALETTE_CAPACITY * map_style::style::Palette::FRAME_FLOATS_PER_COLOR)];
+        queue.write_buffer(&self.palette_buffer, 0, &colors.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>());
         let fade = overview_fade(context.pixels_per_point, context.planning_zoom, context.draw_width as f64, context.draw_height as f64, &view.camera.projection_view);
         queue.write_buffer(&self.overview_fade_buffer, 0, &fade.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>());
         if self.records.len() as u64 > self.draws_buffer.size() {
@@ -1269,6 +1532,7 @@ impl RenderSubsystem for FlatTilesSubsystem {
         if !self.records.is_empty() {
             queue.write_buffer(&self.draws_buffer, 0, &self.records);
         }
+        self.write_trees(queue, context.planning_zoom);
     }
 
     fn encode(&self, layer: RenderLayer, pass: &mut wgpu::RenderPass<'_>, _context: &FrameContext) {
@@ -1288,7 +1552,10 @@ impl RenderSubsystem for FlatTilesSubsystem {
                     pass.draw(0..6, instance..instance + 1);
                 }
             }
-            RenderLayer::BuildingExtrusion => self.encode_buildings(pass),
+            RenderLayer::BuildingExtrusion => {
+                self.encode_buildings(pass);
+                self.encode_trees(pass);
+            }
             RenderLayer::FlatMapSurface => self.encode_draws(pass, &self.draws[..self.roads_start]),
             RenderLayer::FlatMapRoads => self.encode_draws(pass, &self.draws[self.roads_start..]),
             _ => {}

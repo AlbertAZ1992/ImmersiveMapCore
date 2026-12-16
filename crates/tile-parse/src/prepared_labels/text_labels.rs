@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use map_style::style::{LabelFontWeight, LabelTextStyle, PoiSpriteIcon, RouteShieldShape, RouteShieldStyle};
+use map_style::style::{ColorId, LabelFontWeight, LabelTextStyle, PoiSpriteIcon, RouteShieldShape, RouteShieldStyle};
 use text_layout::{LabelLayoutRequest, LabelTextAlignment, LabelVertex, LabelWrapOptions, TextLayout, TextMetrics};
 
 use super::poi_sprite_atlas::{PoiSpriteAtlasLayout, disc_scale};
@@ -136,14 +136,14 @@ pub fn build(layout: &TextLayout, labels: &[&ParsedTextLabel]) -> TextLabelSet {
 /// so labels differing only in size share a run. Two weights sharing a
 /// style key never share a run: a run binds one atlas.
 /// A run identity bit for bit, what runs are grouped by (the Swift `Hashable`).
-type RunIdentityBits = (i32, u8, [u32; 3], [u32; 3], [u32; 3]);
+type RunIdentityBits = (i32, u8, u16, u16, [u32; 3]);
 
 #[derive(Debug, Clone, Copy)]
 struct RunIdentity {
     key: i32,
     weight: LabelFontWeight,
-    fill: [f32; 3],
-    stroke: [f32; 3],
+    fill: ColorId,
+    stroke: ColorId,
     halo_width_points: f32,
     embolden_points: f32,
     opacity: f32,
@@ -166,8 +166,8 @@ impl RunIdentity {
         (
             self.key,
             self.weight.raw_value(),
-            self.fill.map(f32::to_bits),
-            self.stroke.map(f32::to_bits),
+            self.fill.index(),
+            self.stroke.index(),
             [self.halo_width_points.to_bits(), self.embolden_points.to_bits(), self.opacity.to_bits()],
         )
     }
@@ -177,13 +177,7 @@ impl RunIdentity {
         let float = |x: f32, y: f32| x.partial_cmp(&y).unwrap_or(Ordering::Equal);
         let mut ordering = a.key.cmp(&b.key).then(a.weight.raw_value().cmp(&b.weight.raw_value()));
         ordering = ordering.then(float(a.halo_width_points, b.halo_width_points)).then(float(a.embolden_points, b.embolden_points)).then(float(a.opacity, b.opacity));
-        for i in 0..3 {
-            ordering = ordering.then(float(a.fill[i], b.fill[i]));
-        }
-        for i in 0..3 {
-            ordering = ordering.then(float(a.stroke[i], b.stroke[i]));
-        }
-        ordering
+        ordering.then(a.fill.cmp(&b.fill)).then(a.stroke.cmp(&b.stroke))
     }
 }
 
@@ -379,8 +373,13 @@ mod tests {
     use map_style::style::{RouteShield, RouteShieldAppearance};
     use std::collections::BTreeSet;
 
-    fn text_style(key: i32, weight: LabelFontWeight, fill: [f32; 3], size_points: f32) -> LabelTextStyle {
-        LabelTextStyle { key, ..LabelTextStyle::new(fill, [1.0, 1.0, 1.0], 0.15, size_points, weight) }
+    /// A colour of a palette, by its place among the style's own.
+    fn ink(place: usize) -> ColorId {
+        map_style::style::Palette::id_of_style_color_at(place)
+    }
+
+    fn text_style(key: i32, weight: LabelFontWeight, fill: ColorId, size_points: f32) -> LabelTextStyle {
+        LabelTextStyle { key, ..LabelTextStyle::new(fill, ink(0), 0.15, size_points, weight) }
     }
 
     fn placement(index: usize) -> TextLabelPlacementInput {
@@ -398,7 +397,7 @@ mod tests {
         }
     }
 
-    fn built(index: usize, key: i32, weight: LabelFontWeight, fill: [f32; 3], uv: [f32; 2], with_icon: bool) -> BuiltBaseLabel {
+    fn built(index: usize, key: i32, weight: LabelFontWeight, fill: ColorId, uv: [f32; 2], with_icon: bool) -> BuiltBaseLabel {
         let icon = LabelVertex { position: [0.0, 0.0], uv: [0.5, 0.5], label_index: index as i32, glyph: 0, sprite_uv: [0.0, 0.0] };
         BuiltBaseLabel {
             placement_input: placement(index),
@@ -416,14 +415,14 @@ mod tests {
 
     fn size_of(text: &str, size_points: f32) -> [f32; 2] {
         let layout = text_layout::bundled();
-        let label = parsed(text, text_style(7, LabelFontWeight::Thin, [0.1, 0.1, 0.1], size_points));
+        let label = parsed(text, text_style(7, LabelFontWeight::Thin, ink(7), size_points));
         build(&layout, &[&label]).placement_inputs[0].label_size_points
     }
 
     /// TileTextLabelsBuilderTests.testEveryLabelIsKeptInOrder
     #[test]
     fn every_label_is_kept_in_order() {
-        let labels = (0..40).map(|i| built(i, (i % 3 + 1) as i32, LabelFontWeight::Thin, [1.0, 1.0, 1.0], [0.0, 0.0], i % 2 == 0)).collect();
+        let labels = (0..40).map(|i| built(i, (i % 3 + 1) as i32, LabelFontWeight::Thin, ink(0), [0.0, 0.0], i % 2 == 0)).collect();
         let set = make_text_labels(labels);
         assert_eq!(set.placement_inputs.len(), 40, "no budget and no tier: the tile carries all its labels");
         assert_eq!(set.placement_inputs.iter().map(|p| p.key).collect::<Vec<_>>(), (1..=40).collect::<Vec<u64>>());
@@ -437,16 +436,16 @@ mod tests {
     /// TileTextLabelsBuilderTests.testLabelsSharingKeyButDifferingWeightSplitIntoSeparateRuns
     #[test]
     fn labels_sharing_a_key_but_not_a_weight_split_into_separate_runs() {
-        let bold = built(0, 70, LabelFontWeight::Bold, [0.2, 0.2, 0.2], [0.1, 0.1], false);
-        let thin = built(1, 70, LabelFontWeight::Thin, [0.3, 0.3, 0.3], [0.9, 0.9], false);
+        let bold = built(0, 70, LabelFontWeight::Bold, ink(2), [0.1, 0.1], false);
+        let thin = built(1, 70, LabelFontWeight::Thin, ink(3), [0.9, 0.9], false);
         let runs = make_text_labels(vec![bold, thin]).glyph_runs;
         assert_eq!(runs.len(), 2, "same key with mixed weights must not collapse into one run");
         let bold_run = runs.iter().find(|r| r.style.weight == LabelFontWeight::Bold).unwrap();
         let thin_run = runs.iter().find(|r| r.style.weight == LabelFontWeight::Thin).unwrap();
         assert_eq!(bold_run.vertices.iter().map(|v| v.uv).collect::<Vec<_>>(), vec![[0.1, 0.1]]);
         assert_eq!(thin_run.vertices.iter().map(|v| v.uv).collect::<Vec<_>>(), vec![[0.9, 0.9]]);
-        assert_eq!(bold_run.style.fill_color, [0.2, 0.2, 0.2]);
-        assert_eq!(thin_run.style.fill_color, [0.3, 0.3, 0.3]);
+        assert_eq!(bold_run.style.fill_color, ink(2));
+        assert_eq!(thin_run.style.fill_color, ink(3));
     }
 
     /// LabelScreenUnitTests.testGlyphGeometryIsBakedInPointsAndIsDisplayIndependent
@@ -489,7 +488,7 @@ mod tests {
     #[test]
     fn labels_sort_by_their_zoom_then_priority_and_index_their_vertices_by_that_order() {
         let layout = text_layout::bundled();
-        let style = text_style(1, LabelFontWeight::Bold, [0.0, 0.0, 0.0], 12.0);
+        let style = text_style(1, LabelFontWeight::Bold, ink(1), 12.0);
         let mut late = parsed("Late", style);
         late.min_camera_zoom = 15.0;
         late.key = 10;
@@ -508,7 +507,7 @@ mod tests {
     #[test]
     fn a_poi_draws_its_disc_left_of_its_name_both_centred_on_the_label() {
         let layout = text_layout::bundled();
-        let style = text_style(2, LabelFontWeight::Bold, [0.0, 0.0, 0.0], 11.0);
+        let style = text_style(2, LabelFontWeight::Bold, ink(1), 11.0);
         let mut museum = parsed("Museum", style);
         museum.poi_icon = Some(PoiSpriteIcon::Museum);
         let mut dot = parsed("Museum", style);
@@ -533,9 +532,9 @@ mod tests {
     #[test]
     fn route_signs_lay_out_their_numbers_on_plates_side_by_side() {
         let layout = text_layout::bundled();
-        let white = [1.0, 1.0, 1.0];
-        let green = RouteShieldAppearance::new([0.0, 0.5, 0.0], white);
-        let blue = RouteShieldAppearance::new([0.0, 0.0, 0.6], white).shape(RouteShieldShape::Escutcheon).header(Some([0.8, 0.0, 0.0]));
+        let white = ink(0);
+        let green = RouteShieldAppearance::new(ink(4), white);
+        let blue = RouteShieldAppearance::new(ink(5), white).shape(RouteShieldShape::Escutcheon).header(Some(ink(6)));
         let shields = RouteShieldStyle::new(vec![RouteShield { text: "E30".into(), appearance: green }, RouteShield { text: "M1".into(), appearance: blue }]);
         let mut label = parsed("E30 M1", text_style(5, LabelFontWeight::Bold, white, 11.0));
         label.route_shields = Some(shields.clone());
@@ -549,7 +548,7 @@ mod tests {
         let plate_height = 11.0 * shields.plate_height_em;
         assert!((first.vertices[0].uv[1] - plate_height).abs() < 1e-4, "a plate carries its size in uv");
         let second = &set.route_shield_runs[1];
-        assert_eq!(second.style.header_color, Some([0.8, 0.0, 0.0]));
+        assert_eq!(second.style.header_color, Some(ink(6)));
         assert!(second.vertices[0].position[0] > first.vertices[4].position[0], "the second sign right of the first");
         // The escutcheon is the taller sign, so it sets the label's height.
         let size = set.placement_inputs[0].label_size_points;
@@ -565,8 +564,8 @@ mod tests {
     #[test]
     fn a_route_sign_label_without_a_number_the_atlas_draws_is_dropped() {
         let layout = text_layout::bundled();
-        let shields = RouteShieldStyle::new(vec![RouteShield { text: " ".into(), appearance: RouteShieldAppearance::new([0.0; 3], [1.0; 3]) }]);
-        let mut label = parsed(" ", text_style(5, LabelFontWeight::Bold, [1.0; 3], 11.0));
+        let shields = RouteShieldStyle::new(vec![RouteShield { text: " ".into(), appearance: RouteShieldAppearance::new(ink(1), ink(0)) }]);
+        let mut label = parsed(" ", text_style(5, LabelFontWeight::Bold, ink(0), 11.0));
         label.route_shields = Some(shields);
         assert!(build(&layout, &[&label]).placement_inputs.is_empty());
     }

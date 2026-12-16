@@ -16,10 +16,6 @@ pub enum BoundsEdgeBehavior {
     Elastic { maximum_stretch: f64, pull_half_life: f64, pull_progression: f64 },
 }
 
-impl BoundsEdgeBehavior {
-    pub const DEFAULT_ELASTIC: BoundsEdgeBehavior = BoundsEdgeBehavior::Elastic { maximum_stretch: 200.0, pull_half_life: 0.35, pull_progression: 2.0 };
-}
-
 /// A cubic Bezier timing curve from (0, 0) to (1, 1) by its two control points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PullCurve {
@@ -55,12 +51,6 @@ pub struct CameraBounds {
     pub edge_behavior: BoundsEdgeBehavior,
 }
 
-impl CameraBounds {
-    pub fn new(south_west: [f64; 2], north_east: [f64; 2]) -> CameraBounds {
-        CameraBounds { south_west, north_east, pull_zoom_range: (1.0, 2.0), pull_curve: PullCurve::EASE_IN_OUT, edge_behavior: BoundsEdgeBehavior::DEFAULT_ELASTIC }
-    }
-}
-
 /// The camera group of the map's settings, as the camera state reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraSettings {
@@ -94,35 +84,6 @@ pub struct CameraSettings {
     pub globe_pan_inertia_stop_velocity: f64,
     /// A faster release is held to this speed, points per second, its direction kept.
     pub globe_pan_inertia_max_initial_velocity: f64,
-}
-
-impl Default for CameraSettings {
-    fn default() -> CameraSettings {
-        CameraSettings {
-            maximum_pitch: std::f64::consts::PI * 17.0 / 36.0,
-            minimum_pitch: 0.0,
-            minimum_zoom: 0.0,
-            maximum_zoom: 20.0,
-            bounds: None,
-            high_zoom_pitch_extension: 0.0,
-            high_zoom_pitch_extension_start_zoom: 15.0,
-            high_zoom_pitch_extension_end_zoom: 16.0,
-            extra_high_zoom_pitch_extension: 0.0,
-            extra_high_zoom_pitch_extension_start_zoom: 18.4,
-            extra_high_zoom_pitch_extension_end_zoom: 20.0,
-            gesture_pan_translation_scale: 0.1,
-            world_pan_sensitivity: 0.05,
-            world_pan_speed: 0.5,
-            pinch_zoom_factor: 0.4,
-            pinch_zoom_velocity_factor: 0.2,
-            pinch_zoom_velocity_limit: 8.0,
-            globe_pan_inertia_enabled: true,
-            globe_pan_inertia_half_life: 0.28,
-            globe_pan_inertia_activation_velocity: 450.0,
-            globe_pan_inertia_stop_velocity: 60.0,
-            globe_pan_inertia_max_initial_velocity: 7000.0,
-        }
-    }
 }
 
 fn interpolated_pitch_extension(zoom: f64, extension_angle: f64, start_zoom: f64, end_zoom: f64) -> f64 {

@@ -36,12 +36,6 @@ pub struct PresentationSettings {
     pub air_handover_end: f64,
 }
 
-impl Default for PresentationSettings {
-    fn default() -> PresentationSettings {
-        PresentationSettings { automatic_transition_start_zoom: 6.0, automatic_transition_span: 1.0, globe_radius_scale: 0.14, is_globe_enabled: true, air_handover_start: 0.7, air_handover_end: 0.9 }
-    }
-}
-
 impl PresentationSettings {
     /// How far the globe's air has given way to the plane's at a point of
     /// the transition, 0...1: 0 up to the start, a smoothstep to 1 at the
@@ -49,8 +43,7 @@ impl PresentationSettings {
     pub fn air_handover(&self, transition: f64) -> f64 {
         let start = self.air_handover_start.max(0.0).min(1.0);
         let end = self.air_handover_end.max(start).min(1.0);
-        let t = ((transition - start) / (end - start).max(1e-6)).max(0.0).min(1.0);
-        t * t * (3.0 - 2.0 * t)
+        map_geo::ease::smooth((transition - start) / (end - start).max(1e-6))
     }
 }
 

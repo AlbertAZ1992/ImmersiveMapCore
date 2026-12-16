@@ -7,3 +7,7 @@ description = "The map's camera: its state, the globe-to-plane presentation it r
 
 [dependencies]
 map-geo = { path = "../map-geo" }
+
+[dev-dependencies]
+# The tests read their settings from the day's style file.
+serde_json = "1"

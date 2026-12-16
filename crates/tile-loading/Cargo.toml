@@ -1,0 +1,6 @@
+[package]
+name = "tile-loading"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The rules of loading a map's tiles that no host owns: when a tile that failed is asked for again."

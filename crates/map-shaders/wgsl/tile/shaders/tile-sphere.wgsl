@@ -63,6 +63,9 @@ struct SphereTileDraw {
 @group(0) @binding(1) var<uniform> overviewFade: OverviewFade;
 @group(0) @binding(3) var<uniform> globe: GlobeFrame;
 @group(1) @binding(0) var<storage, read> draws: array<SphereTileDraw>;
+// The frame's palette (tile-shading.wgsl, `kTilePaletteBinding`): the colour
+// every style names, resolved at the camera's zoom on the CPU.
+@group(0) @binding(9) var<storage, read> palette: array<vec4f>;
 @group(2) @binding(0) var<storage, read> styles: array<Style>;
 @group(2) @binding(1) var<storage, read> styleZoomFades: array<vec2f>;
 @group(2) @binding(2) var<storage, read> lineStyles: array<LineStyle>;
@@ -123,12 +126,8 @@ fn tileSphereVertex(in: SphereVertexIn, @builtin(instance_index) drawIndex: u32)
     out.lineParameterRaw = f32(in.lineParameter);
     out.color = vec4f(0.0);
     if (!kTileLineFields) {
-        // The globe's look of the fill (LineStyle.sphereColor) through the
-        // globe's view and the unroll, handed over to the fill's own colour
-        // with the air, the zoom fade folded into the alpha.
-        let lineStyle = lineStyles[in.styleIndex];
-        var color = styles[in.styleIndex].color;
-        color = vec4f(mix(vec3f(lineStyle.sphereColorR, lineStyle.sphereColorG, lineStyle.sphereColorB), color.rgb, globe.handover), color.a);
+        // The palette's colour for the frame, the zoom fade folded into the alpha.
+        var color = palette[styles[in.styleIndex].paletteIndex];
         color.a *= tileStyleFade(styleZoomFades[in.styleIndex], overviewFade.cameraZoom);
         out.color = color;
     }
@@ -145,7 +144,7 @@ fn tileSphereFragment(in: SphereFragmentIn) -> @location(0) vec4f {
         let draw = draws[in.drawIndex];
         let lineStyle = lineStyles[in.styleIndex];
         // Every rim on the sphere is baked: no deferred ribbons here.
-        color = tileLineFragmentColor(styles[in.styleIndex], styleZoomFades[in.styleIndex], lineStyle,
+        color = tileLineFragmentColor(palette[styles[in.styleIndex].paletteIndex], styleZoomFades[in.styleIndex], lineStyle,
                                       in.lineDistance, in.lineParameterRaw, overviewFade, draw.dashUnitsPerPoint, 0.0);
         if (kTileSphereRibbonPhase != 0) {
             let coverage = tileLineFragmentCoverage(lineStyle, in.lineDistance, in.lineParameterRaw, overviewFade, draw.dashUnitsPerPoint, 0.0);
@@ -153,13 +152,6 @@ fn tileSphereFragment(in: SphereFragmentIn) -> @location(0) vec4f {
             if (isCore != (kTileSphereRibbonPhase == 1)) {
                 discard;
             }
-        }
-        // The globe's look of the stroke (sphereColor, sphereAlpha), handed
-        // over to the plane's with the air, unless the style switches its
-        // look at a zoom of its own (tileLineZoomLook already did).
-        if (!tileLineSwitchesLookByZoom(lineStyle)) {
-            let sphereColor = vec3f(lineStyle.sphereColorR, lineStyle.sphereColorG, lineStyle.sphereColorB);
-            color = vec4f(mix(sphereColor, color.rgb, globe.handover), color.a * mix(lineStyle.sphereAlpha, 1.0, globe.handover));
         }
     }
     return vec4f(globeLitColor(color.rgb, in.sphereNormal, globe), color.a);

@@ -29,14 +29,11 @@ pub fn extruded_half_width(half_width: f32) -> f32 {
 /// is what the fill shaders have always read.
 pub const FILL_RIBBON_WIDTH: f64 = 100.0;
 
-/// The stroke a fill is baked to. A fill's colour on the globe rides in the
-/// line style's slot (`TileLineStyle::sphere_color_*`): every style carries
-/// one, and the sphere's fill vertex reads it the way the ribbons'
-/// fragment does.
+/// The stroke a fill is baked to: its colour, on either surface, is the
+/// palette's.
 pub fn baked_fill_pass(fill: &FillStyle) -> LinePass {
     LinePass {
         zoom_fade: fill.zoom_fade,
-        sphere_color: fill.sphere_color,
         ..LinePass::new(fill.key, fill.color, LineGeometryStyle::new(FILL_RIBBON_WIDTH))
     }
 }

@@ -348,13 +348,13 @@ impl RenderSubsystem for StarfieldSubsystem {
 mod tests {
     use super::*;
 
-    /// The web's `StarfieldModel.vertexData` for the default settings and
+    /// The web's `StarfieldModel.vertexData` for the day's settings and its
     /// seed, written by the web's own model (3,400 stars).
     const WEB_DEFAULT: &[u8] = include_bytes!("../tests/fixtures/starfield-default.f32");
 
     #[test]
     fn the_default_stars_are_the_webs() {
-        let ours = vertex_data(&make_stars(&StarfieldSettings::default(), DEFAULT_SEED));
+        let ours = vertex_data(&make_stars(&crate::settings::day().scene.starfield, DEFAULT_SEED));
         let web: Vec<f32> = WEB_DEFAULT.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect();
         assert_eq!(ours.len(), web.len());
         assert_eq!(ours.len(), 3400 * STAR_FLOATS);
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn the_stars_are_unit_directions_in_their_ranges() {
-        let settings = StarfieldSettings::default();
+        let settings = crate::settings::day().scene.starfield;
         let stars = make_stars(&settings, DEFAULT_SEED);
         for star in &stars {
             let length = (star.position[0].powi(2) + star.position[1].powi(2) + star.position[2].powi(2)).sqrt();
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn a_small_count_makes_no_more_stars_than_asked() {
         for count in [0, 1, 2, 3, 7] {
-            assert_eq!(make_stars(&StarfieldSettings { star_count: count, ..StarfieldSettings::default() }, DEFAULT_SEED).len(), count as usize);
+            assert_eq!(make_stars(&StarfieldSettings { star_count: count, ..crate::settings::day().scene.starfield }, DEFAULT_SEED).len(), count as usize);
         }
     }
 

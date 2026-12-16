@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use map_render::{EngineError, MapEngine, SceneSettings, StarfieldSettings, TileArchiveLocation, TileSettings};
+use map_render::{EngineError, MapEngine, MapSettings, SceneSettings, StarfieldSettings, TileArchiveLocation, TileSettings};
 
 /// The fixture archive, `fixtures.pmtiles` of the fixtures `FIXTURES`
 /// names, else of the workspace's, as the core's other fixture tests read.
@@ -19,11 +19,23 @@ fn fixture_archive() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// The fixture archive when there is one, else an archive that is not
-/// there: the frames draw no tiles, and everything else is tested the same.
+/// What the host brings: no cache, two threads, none of the assets.
 fn tile_settings() -> TileSettings {
+    TileSettings { loader_threads: Some(2), ..TileSettings::new(None) }
+}
+
+/// A style file the engines ship, the names in English, its tiles read
+/// from the fixture archive when there is one, else from an archive that
+/// is not there: the frames draw no tiles, and everything else is tested
+/// the same.
+fn settings_of(file: fn(&str) -> MapSettings) -> MapSettings {
     let archive = fixture_archive().unwrap_or_else(|| PathBuf::from("no-archive.pmtiles"));
-    TileSettings { archive: TileArchiveLocation::File(archive), cache_dir: None, loader_threads: Some(2), ..TileSettings::hosted(None) }
+    MapSettings { tile_source: TileArchiveLocation::File(archive), ..file("en") }
+}
+
+/// The day's file, which the tests draw by.
+fn day() -> MapSettings {
+    settings_of(MapSettings::day)
 }
 
 fn engine() -> Option<MapEngine> {
@@ -31,7 +43,11 @@ fn engine() -> Option<MapEngine> {
 }
 
 fn engine_with(tiles: &TileSettings) -> Option<MapEngine> {
-    match pollster::block_on(MapEngine::offscreen(1080, 1920, tiles)) {
+    engine_drawing(tiles, &day())
+}
+
+fn engine_drawing(tiles: &TileSettings, settings: &MapSettings) -> Option<MapEngine> {
+    match pollster::block_on(MapEngine::offscreen(1080, 1920, tiles, settings)) {
         Ok(engine) => Some(engine),
         Err(EngineError::NoAdapter(why)) => {
             eprintln!("no GPU adapter, the frame tests are skipped: {why}");
@@ -87,11 +103,14 @@ fn gestures_move_the_camera_and_the_coverage_follows() {
 
 #[test]
 fn a_two_finger_drag_down_tilts_and_up_levels() {
-    use map_render::engine::{TILT_GESTURE_SENSITIVITY, tilt_drag_pitch_delta};
+    use map_render::engine::tilt_drag_pitch_delta;
+    // Twice the reachable pitch a view's height, as the day's file has it.
+    let sensitivity = day().gestures.tilt_gesture_sensitivity;
+    assert_eq!(sensitivity, 2.0);
     // The full height sweeps the reachable pitch twice, as on the web.
-    assert!((tilt_drag_pitch_delta(960.0, 1920.0, 1.2, TILT_GESTURE_SENSITIVITY) - 1.2).abs() < 1e-12);
-    assert!((tilt_drag_pitch_delta(-480.0, 1920.0, 1.2, TILT_GESTURE_SENSITIVITY) + 0.6).abs() < 1e-12);
-    assert_eq!(tilt_drag_pitch_delta(100.0, 0.0, 1.2, TILT_GESTURE_SENSITIVITY), 0.0, "no view, no tilt");
+    assert!((tilt_drag_pitch_delta(960.0, 1920.0, 1.2, sensitivity) - 1.2).abs() < 1e-12);
+    assert!((tilt_drag_pitch_delta(-480.0, 1920.0, 1.2, sensitivity) + 0.6).abs() < 1e-12);
+    assert_eq!(tilt_drag_pitch_delta(100.0, 0.0, 1.2, sensitivity), 0.0, "no view, no tilt");
 
     let Some(mut engine) = engine() else { return };
     let level = engine.camera_state().pitch;
@@ -175,13 +194,12 @@ fn a_fling_keeps_the_globe_turning_and_never_the_plane() {
 
 #[test]
 fn a_two_finger_turn_turns_the_map_by_the_sensitivity() {
-    use map_render::engine::ROTATION_GESTURE_SENSITIVITY;
     let Some(mut engine) = engine() else { return };
     let before = engine.camera_state().bearing;
     engine.rotate_by_gesture(0.5);
     let turned = engine.camera_state().bearing - before;
     assert!(turned > 0.0, "clockwise fingers turn the map clockwise");
-    assert!((turned - 0.5 * ROTATION_GESTURE_SENSITIVITY).abs() < 1e-12);
+    assert!((turned - 0.5 * day().gestures.rotation_gesture_sensitivity).abs() < 1e-12);
 }
 
 /// Whether a pixel is space round the globe, the atmosphere's glow over it
@@ -193,7 +211,7 @@ fn is_background(pixel: &[u8]) -> bool {
 
 /// Space with no stars in it, for the tests of the planet's own pixels.
 fn starless(engine: &mut MapEngine) {
-    engine.set_scene_settings(SceneSettings { starfield: StarfieldSettings { star_count: 0, ..StarfieldSettings::default() }, ..engine.scene_settings() });
+    engine.set_scene_settings(SceneSettings { starfield: StarfieldSettings { star_count: 0, ..engine.scene_settings().starfield }, ..engine.scene_settings() });
 }
 
 /// No atmosphere round the globe: its haze over the limbs left out of the planet's own light.
@@ -282,6 +300,12 @@ fn middle_light(pixels: &[u8]) -> f64 {
     middle.iter().map(|&at| (pixels[at] as f64 + pixels[at + 1] as f64 + pixels[at + 2] as f64) / 3.0).sum::<f64>() / middle.len() as f64
 }
 
+/// Draws the map by the night's file, or by the day's again: the two
+/// files the engines ship (`map_style_file::presets`), each whole.
+fn set_night(engine: &mut MapEngine, night: bool) {
+    engine.set_settings(&settings_of(if night { MapSettings::night } else { MapSettings::day }));
+}
+
 #[test]
 fn night_and_day_switch_with_the_map_kept_on_screen() {
     if fixture_archive().is_none() {
@@ -292,19 +316,21 @@ fn night_and_day_switch_with_the_map_kept_on_screen() {
     engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
     let day = frame_with_tiles(&mut engine);
     let day_pixels = engine.read_pixels().expect("an offscreen frame");
-    assert!(!engine.is_night());
 
-    // The first frame after the switch draws every tile it drew, as it drew
-    // it: the tiles stay as stand-ins, and none is blank meanwhile.
-    engine.set_night(true);
-    assert!(engine.is_night());
+    // The first frame after the switch draws every tile it drew: the tiles
+    // stay as stand-ins, and none is blank meanwhile. Their colours are the
+    // frame's palette's, the night's from this frame on, so the stand-ins
+    // are dark already: only what the tiles bake (the labels) waits for
+    // the night's tiles.
+    set_night(&mut engine, true);
     let switched = validated_frame(&mut engine);
     assert_eq!(switched.tile_stats.placements, day.tile_stats.placements, "{switched:?}");
     assert_eq!(switched.tile_stats.draws, day.tile_stats.draws, "{switched:?}");
     assert!(switched.tile_stats.stale > 0, "the tiles held are stand-ins now: {switched:?}");
     assert!(engine.is_loading(), "the tiles are asked for again in the night's palette");
     let switched_pixels = engine.read_pixels().expect("an offscreen frame");
-    assert_eq!(middle_light(&switched_pixels), middle_light(&day_pixels), "the map stays as it was until the night's tiles land");
+    let switched_light = middle_light(&switched_pixels);
+    assert!(switched_light < middle_light(&day_pixels) * 0.3, "the stand-ins wear the night's palette: {switched_light:.0}");
 
     // Once they land, no stand-in is left, and the map is the night's: dark.
     let night = frame_with_tiles(&mut engine);
@@ -317,7 +343,7 @@ fn night_and_day_switch_with_the_map_kept_on_screen() {
     assert!(night_light < day_light * 0.3, "the night is dark: {night_light:.0} against {day_light:.0} by day");
 
     // And back to day: the very frame the day drew.
-    engine.set_night(false);
+    set_night(&mut engine, false);
     frame_with_tiles(&mut engine);
     assert!(engine.read_pixels().expect("an offscreen frame") == day_pixels, "the day again is the day's frame");
 }
@@ -587,14 +613,14 @@ fn the_air_wraps_the_globe_and_lies_over_the_tilted_plane() {
     let brightness = |y: usize| pixel_at(&day, 540, y).iter().map(|&c| u32::from(c)).sum::<u32>();
     assert!((4..line).step_by(16).collect::<Vec<_>>().windows(2).all(|pair| brightness(pair[0]) <= brightness(pair[1])), "the sky whitens down to the line at {line}");
     // By night the air is navy.
-    airy.set_night(true);
+    set_night(&mut airy, true);
     let night = frame(&mut airy, 13.0, 80.0, "air-tilted-night-z13");
     assert!(near(pixel_at(&night, 540, 4), [8, 13, 28], 3), "the night's sky at the top: {:?}", pixel_at(&night, 540, 4));
     assert!(near(pixel_at(&night, 540, line), [23, 31, 56], 3), "the night's horizon: {:?}", pixel_at(&night, 540, line));
 
     // What the air costs over the tilted city, the same camera with and
     // without it (sky, haze and ground fog off): measured, not asserted.
-    airy.set_night(false);
+    set_night(&mut airy, false);
     let mut scene = airless_engine.scene_settings();
     scene.fog.is_enabled = false;
     scene.ground_fog.is_enabled = false;
@@ -620,8 +646,8 @@ fn the_air_wraps_the_globe_and_lies_over_the_tilted_plane() {
 /// The label images as a host ships them, from the core's assets.
 fn label_images() -> map_render::labels::atlases::LabelImages {
     map_render::labels::atlases::LabelImages {
-        text_atlas: std::sync::Arc::from(map_assets::TEXT_ATLAS.bytes),
-        thin_text_atlas: std::sync::Arc::from(map_assets::THIN_TEXT_ATLAS.bytes),
+        text_atlas: Some(std::sync::Arc::from(map_assets::TEXT_ATLAS.bytes)),
+        thin_text_atlas: Some(std::sync::Arc::from(map_assets::THIN_TEXT_ATLAS.bytes)),
         poi_sprites: std::sync::Arc::from(map_assets::POI_SPRITES.bytes),
     }
 }
@@ -723,7 +749,7 @@ fn the_names_stand_on_the_globe_and_through_the_unroll() {
 #[test]
 fn images_that_do_not_decode_leave_the_map_without_labels() {
     let junk: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"not an image"[..]);
-    let images = map_render::labels::atlases::LabelImages { text_atlas: junk.clone(), ..label_images() };
+    let images = map_render::labels::atlases::LabelImages { text_atlas: Some(junk.clone()), ..label_images() };
     let Some(mut engine) = engine_with(&tile_settings().with_labels(images)) else { return };
     assert!(!engine.has_labels());
     validated_frame(&mut engine);
@@ -775,10 +801,10 @@ fn the_labels_go_off_and_change_their_language() {
     let english = frame_with_tiles(&mut engine);
     let english_pixels = engine.read_pixels().expect("offscreen");
     assert!(english.labels_shown > 0, "{english:?}");
-    assert_eq!(engine.label_settings(), map_render::LabelSettings::default());
+    assert_eq!(engine.label_settings(), day().labels);
 
     // Off: the tiles are parsed again without text, and nothing is placed meanwhile.
-    engine.set_label_settings(map_render::LabelSettings { is_enabled: false, ..Default::default() });
+    engine.set_label_settings(map_render::LabelSettings { is_enabled: false, ..day().labels });
     let first = validated_frame(&mut engine);
     assert_eq!(first.labels_shown + first.surface_names_shown, 0, "{first:?}");
     assert!(engine.is_loading(), "the tiles are parsed again");
@@ -787,13 +813,13 @@ fn the_labels_go_off_and_change_their_language() {
     let off_pixels = engine.read_pixels().expect("offscreen");
 
     // On again, in Russian: the names are other words.
-    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("ru"), ..Default::default() });
+    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("ru"), ..day().labels });
     let russian = frame_with_tiles(&mut engine);
     let russian_pixels = engine.read_pixels().expect("offscreen");
     keep_frame(&russian_pixels, 1080, 1920, "labels-moscow-russian");
     assert!(russian.labels_shown > 0, "{russian:?}");
 
-    engine.set_label_settings(map_render::LabelSettings::default());
+    engine.set_label_settings(day().labels);
     frame_with_tiles(&mut engine);
     let again = engine.read_pixels().expect("offscreen");
     let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count();
@@ -802,6 +828,113 @@ fn the_labels_go_off_and_change_their_language() {
     assert!(off_diff > 1000, "the labels' pixels go: {off_diff}");
     assert!(russian_diff > 1000, "the Russian names are drawn: {russian_diff}");
     assert!(again_diff * 20 < russian_diff, "English again draws as before: {again_diff}");
+}
+
+/// Fonts that draw every character as a box of ink 24 texels wide and 36
+/// tall above the baseline, and keep the texts they were asked to draw.
+#[derive(Default)]
+struct BoxFonts {
+    drawn: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+impl map_render::GlyphHost for BoxFonts {
+    fn measure(&self, text: &str, _bold: bool) -> [f32; 5] {
+        let width = 24.0 * text.chars().count() as f32;
+        let margin = map_render::labels::system_glyphs::MARGIN;
+        if text.trim().is_empty() { [width, 0.0, 0.0, 0.0, 0.0] } else { [width, -margin, -margin, width + margin, 36.0 + margin] }
+    }
+
+    fn word_starts(&self, text: &str) -> Vec<u32> {
+        (0..text.encode_utf16().count() as u32).collect()
+    }
+
+    fn line_height(&self, _bold: bool) -> f32 {
+        1.2
+    }
+
+    fn identity(&self) -> String {
+        "boxes".to_owned()
+    }
+}
+
+impl map_render::SystemFonts for BoxFonts {
+    fn draw(&self, text: &str, bold: bool, left: i32, top: i32, width: u32, height: u32) -> Vec<u8> {
+        self.drawn.lock().unwrap().push((text.to_owned(), bold));
+        let ink_width = 24 * text.chars().count() as i32;
+        let mut coverage = vec![0u8; (width * height) as usize];
+        for row in 0..height as i32 {
+            for column in 0..width as i32 {
+                // The pen's place is at (-left, top); the ink rises 36 above it.
+                let (x, y) = (column + left, top - row);
+                if (0..ink_width).contains(&x) && (1..=36).contains(&y) {
+                    coverage[(row as u32 * width + column as u32) as usize] = 255;
+                }
+            }
+        }
+        coverage
+    }
+}
+
+/// Where the glyphs come from is the style file's word: the host's fonts
+/// are used when the file asks for the system's glyphs, and only then.
+#[test]
+fn the_style_file_says_where_the_glyphs_come_from() {
+    use map_render::{GlyphChoice, LabelGlyphs};
+    let fonts = std::sync::Arc::new(BoxFonts::default());
+    let system = MapSettings { label_glyphs: LabelGlyphs::System, ..MapSettings::day("en") };
+    let baked = MapSettings { label_glyphs: LabelGlyphs::Baked, ..MapSettings::day("en") };
+    let with_fonts = tile_settings().with_system_fonts(fonts);
+    assert!(matches!(with_fonts.glyph_choice(&system), GlyphChoice::System(_)));
+    assert!(matches!(with_fonts.glyph_choice(&baked), GlyphChoice::Baked));
+    assert!(matches!(tile_settings().glyph_choice(&system), GlyphChoice::Baked), "a host without fonts draws the baked glyphs");
+}
+
+#[test]
+fn the_names_in_every_script_are_drawn_with_the_hosts_fonts() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the system glyph test is skipped");
+        return;
+    }
+    let fonts = std::sync::Arc::new(BoxFonts::default());
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images()).with_system_fonts(fonts.clone())) else { return };
+    assert!(engine.has_labels());
+    starless(&mut engine);
+    engine.set_camera_position(55.7539, 37.6208, 14.2, 0.0, 0.0).expect("Moscow");
+    engine.set_label_settings(map_render::LabelSettings { is_enabled: false, ..day().labels });
+    frame_with_tiles(&mut engine);
+    let off = engine.read_pixels().expect("offscreen");
+
+    // In Arabic: the names the baked atlases cannot write are chosen, set and drawn.
+    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("ar"), ..day().labels });
+    let arabic = frame_with_tiles(&mut engine);
+    let arabic_pixels = engine.read_pixels().expect("offscreen");
+    keep_frame(&arabic_pixels, 1080, 1920, "system-glyphs-moscow-arabic");
+    assert!(arabic.labels_shown > 0, "{arabic:?}");
+    let drawn = fonts.drawn.lock().unwrap().clone();
+    let joined: Vec<&String> = drawn.iter().map(|(text, _)| text).filter(|text| text.chars().count() > 1 && text.chars().all(|c| ('\u{600}'..='\u{6ff}').contains(&c))).collect();
+    eprintln!("{} pictures drawn, {} of them whole Arabic words, e.g. {:?}", drawn.len(), joined.len(), joined.iter().take(3).collect::<Vec<_>>());
+    assert!(!joined.is_empty(), "a word of Arabic is one picture: {drawn:?}");
+    // Each picture is drawn once in each weight, however many tiles show it.
+    let mut unique = drawn.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), drawn.len(), "a picture drawn twice");
+    let changed = off.as_chunks::<4>().0.iter().zip(arabic_pixels.as_chunks::<4>().0).filter(|(a, b)| a[..3] != b[..3]).count();
+    eprintln!("Arabic names: {} shown, {changed} pixels", arabic.labels_shown);
+    assert!(changed > 1000, "the names are drawn: {changed}");
+
+    // In Chinese, then back: the atlas takes the new pictures and keeps the ones it has.
+    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("zh"), ..day().labels });
+    let chinese = frame_with_tiles(&mut engine);
+    assert!(chinese.labels_shown > 0, "{chinese:?}");
+    assert!(fonts.drawn.lock().unwrap().iter().any(|(text, _)| text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))), "Chinese characters drawn");
+    let before = fonts.drawn.lock().unwrap().len();
+    engine.set_label_settings(map_render::LabelSettings { language: map_render::LabelLanguage::new("ar"), ..day().labels });
+    frame_with_tiles(&mut engine);
+    assert_eq!(fonts.drawn.lock().unwrap().len(), before, "the Arabic pictures were still in");
+    let again = engine.read_pixels().expect("offscreen");
+    let differing = again.as_chunks::<4>().0.iter().zip(arabic_pixels.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+    assert!(differing * 20 < changed, "Arabic again draws as before: {differing}");
 }
 
 #[test]
@@ -833,7 +966,7 @@ fn the_buildings_stand_on_the_plane_from_their_zoom() {
 
     // On again, they rise over the rise's time and stand as before.
     let mut scene = engine.scene_settings();
-    scene.extrusion = map_render::ExtrusionSettings::default();
+    scene.extrusion = day().scene.extrusion;
     engine.set_scene_settings(scene);
     validated_frame(&mut engine);
     assert!(engine.is_fading(), "rising");
@@ -846,4 +979,169 @@ fn the_buildings_stand_on_the_plane_from_their_zoom() {
     engine.set_camera_position(55.7539, 37.6208, 13.5, 0.5, 0.9).expect("farther");
     let far = frame_with_tiles(&mut engine);
     assert_eq!(far.tile_stats.buildings, 0, "{far:?}");
+}
+
+#[test]
+fn the_trees_stand_in_the_parks_from_their_zoom() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the tree test is skipped");
+        return;
+    }
+    let tiles = tile_settings().with_tree_model(std::sync::Arc::from(map_assets::TREE_MODEL.bytes));
+    let Some(mut engine) = engine_with(&tiles) else { return };
+    starless(&mut engine);
+    // The Alexander Garden under the Kremlin wall and Zaryadye park, tilted.
+    engine.set_camera_position(55.7520, 37.6200, 16.0, 0.4, 0.9).expect("Moscow");
+    let standing = frame_with_tiles(&mut engine);
+    let standing_pixels = engine.read_pixels().expect("offscreen");
+    keep_frame(&standing_pixels, 1080, 1920, "trees-moscow");
+    assert!(standing.tile_stats.trees > 100, "{standing:?}");
+    assert!(!engine.is_fading(), "risen");
+
+    // Off: parsed again without them, the same frame with none.
+    let mut scene = engine.scene_settings();
+    scene.trees.is_enabled = false;
+    engine.set_scene_settings(scene);
+    let bare = frame_with_tiles(&mut engine);
+    let bare_pixels = engine.read_pixels().expect("offscreen");
+    assert_eq!(bare.tile_stats.trees, 0, "{bare:?}");
+    let differing = standing_pixels.chunks(4).zip(bare_pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    eprintln!("{} trees, pixels they change: {differing}", standing.tile_stats.trees);
+    assert!(differing > 20_000, "the trees stand: {differing}");
+
+    // On again, they rise and stand as before.
+    let mut scene = engine.scene_settings();
+    scene.trees = day().scene.trees;
+    engine.set_scene_settings(scene);
+    let again = frame_with_tiles(&mut engine);
+    assert_eq!(again.tile_stats.trees, standing.tile_stats.trees, "{again:?}");
+    let again_pixels = engine.read_pixels().expect("offscreen");
+    let again_differing = standing_pixels.chunks(4).zip(again_pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(again_differing * 50 < differing, "they stand as before: {again_differing}");
+
+    // A zoom below the full density draws fewer of them, and below their zoom none.
+    engine.set_camera_position(55.7520, 37.6200, 14.5, 0.4, 0.9).expect("farther");
+    let thinner = frame_with_tiles(&mut engine);
+    assert!(thinner.tile_stats.trees > 0, "{thinner:?}");
+    engine.set_camera_position(55.7520, 37.6200, 13.5, 0.4, 0.9).expect("farther still");
+    let far = frame_with_tiles(&mut engine);
+    assert_eq!(far.tile_stats.trees, 0, "{far:?}");
+}
+
+/// Buildings off: their zoom out of reach.
+fn without_buildings(engine: &mut MapEngine) {
+    let mut scene = engine.scene_settings();
+    scene.extrusion.buildings_minimum_zoom = f64::INFINITY;
+    engine.set_scene_settings(scene);
+}
+
+fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count()
+}
+
+#[test]
+fn the_buildings_paint_over_the_road_names_behind_them_from_the_files_zoom() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the road names' depth test is skipped");
+        return;
+    }
+    let hiding = day();
+    assert_eq!(hiding.label_base.road_names_hide_behind_buildings_from_zoom, Some(16.0), "the day's file hides them from 16");
+    let mut never = day();
+    never.label_base.road_names_hide_behind_buildings_from_zoom = None;
+    let tiles = tile_settings().with_labels(label_images());
+    let (Some(mut hides), Some(mut shows)) = (engine_drawing(&tiles, &hiding), engine_drawing(&tiles, &never)) else { return };
+    // Kitay-gorod tilted from the south-west: the lanes run behind the blocks.
+    let frame = |engine: &mut MapEngine, zoom: f64| {
+        starless(engine);
+        engine.set_camera_position(55.7560, 37.6260, zoom, 0.6, 1.0).expect("Moscow");
+        let stats = frame_with_tiles(engine);
+        (stats, engine.read_pixels().expect("offscreen"))
+    };
+    let (hidden_stats, hidden) = frame(&mut hides, 16.5);
+    let (shown_stats, shown) = frame(&mut shows, 16.5);
+    keep_frame(&hidden, 1080, 1920, "road-names-hidden");
+    keep_frame(&shown, 1080, 1920, "road-names-shown");
+    let cut = differing_pixels(&hidden, &shown);
+    eprintln!("road names {} shown, {} pixels of them behind the buildings", hidden_stats.road_names_shown, cut);
+    // The same names keep their places: the walls cut some of their letters' pixels, a sliver of the frame.
+    assert!(hidden_stats.road_names_shown > 0, "{hidden_stats:?}");
+    assert_eq!(hidden_stats.road_names_shown, shown_stats.road_names_shown);
+    assert!(cut > 100 && cut < 1080 * 1920 / 50, "{cut}");
+
+    // Below the file's zoom, and with no buildings, nothing cuts them: the ground never does.
+    let (_, hidden) = frame(&mut hides, 15.5);
+    let (_, shown) = frame(&mut shows, 15.5);
+    assert_eq!(differing_pixels(&hidden, &shown), 0, "below 16 the frames keep no depth");
+    without_buildings(&mut hides);
+    without_buildings(&mut shows);
+    let (_, hidden) = frame(&mut hides, 16.5);
+    let (_, shown) = frame(&mut shows, 16.5);
+    assert_eq!(differing_pixels(&hidden, &shown), 0, "the ground hides no road name");
+}
+
+#[test]
+fn the_names_of_buildings_stand_on_their_roofs() {
+    if fixture_archive().is_none() {
+        eprintln!("no fixtures, the roof test is skipped");
+        return;
+    }
+    let Some(mut engine) = engine_with(&tile_settings().with_labels(label_images())) else { return };
+    starless(&mut engine);
+    // Red Square tilted: GUM, the cathedral and the Kremlin's towers name their buildings.
+    engine.set_camera_position(55.7539, 37.6208, 16.0, 0.5, 0.9).expect("Moscow");
+    let standing = frame_with_tiles(&mut engine);
+    let standing_pixels = engine.read_pixels().expect("offscreen");
+    keep_frame(&standing_pixels, 1080, 1920, "labels-on-roofs");
+    eprintln!("{} labels shown, {} on roofs", standing.labels_shown, standing.labels_on_roofs);
+    assert!(standing.labels_on_roofs > 0, "{standing:?}");
+    assert!(standing.labels_on_roofs < standing.labels_shown, "{standing:?}");
+    // Without the buildings every label stands on the ground.
+    without_buildings(&mut engine);
+    let ground = frame_with_tiles(&mut engine);
+    assert_eq!(ground.labels_on_roofs, 0, "{ground:?}");
+    // On the globe none do either.
+    engine.set_camera_position(55.75, 37.62, 3.0, 0.0, 0.0).expect("the globe");
+    assert_eq!(frame_with_tiles(&mut engine).labels_on_roofs, 0);
+}
+
+/// Frames until nothing is loading and nothing landed: where a host that draws on demand stops.
+fn frames_until_idle(engine: &mut MapEngine) {
+    let started = Instant::now();
+    loop {
+        let stats = engine.render().expect("a frame");
+        if !engine.is_loading() && stats.tile_stats.landed == 0 {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "the loader did not come to rest in a minute: {stats:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_tile_that_failed_is_asked_for_again_when_its_pause_ends_or_the_network_returns() {
+    // An archive that cannot be reached: every tile fails as it does offline.
+    let settings = MapSettings { tile_source: TileArchiveLocation::File(PathBuf::from("no-archive.pmtiles")), ..MapSettings::day("en") };
+    let Some(mut engine) = engine_drawing(&tile_settings(), &settings) else {
+        return;
+    };
+    engine.set_camera_position(55.7539, 37.6208, 12.0, 0.0, 0.0).expect("a camera");
+    frames_until_idle(&mut engine);
+
+    // Nothing is loading, so the host has stopped drawing: the engine says when to draw again.
+    let pause = engine.retry_after().expect("a tile waits to be asked for again");
+    assert!(pause <= Duration::from_secs(30), "{pause:?}");
+    std::thread::sleep(pause + Duration::from_millis(20));
+    engine.render().expect("a frame");
+    assert!(engine.is_loading(), "the frame after the pause asks for the tile again");
+    frames_until_idle(&mut engine);
+
+    // The pauses have grown, and a frame drawn now asks for nothing.
+    engine.render().expect("a frame");
+    assert!(!engine.is_loading());
+    // The network is back: the next frame asks at once.
+    assert!(engine.network_returned());
+    engine.render().expect("a frame");
+    assert!(engine.is_loading(), "the frame after the network's return asks for the tiles again");
+    assert!(!engine.network_returned(), "nothing waits on the network twice");
 }

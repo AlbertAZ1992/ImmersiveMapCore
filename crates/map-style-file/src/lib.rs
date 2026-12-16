@@ -7,10 +7,12 @@
 //! package). A setting's range is an option on its field, so the check here,
 //! the web engine's and a studio's slider all take it from one place.
 //!
-//! The settings a file holds are those that differ from the engine's
-//! defaults. This crate has no defaults: it reads, writes and checks a file,
-//! and turns its settings into the engine's shape (`to_engine_json`), a patch
-//! an engine merges into its defaults.
+//! A file holds every setting of the map and is the one source of how the
+//! map is drawn: an engine draws by the file it is given and keeps no value
+//! of its own, so a file that leaves a setting out is refused. The day and
+//! the night every engine ships are two such files (`presets`). This crate
+//! reads, writes and checks a file, and turns its settings into the
+//! engine's shape (`to_engine_json`) and back.
 
 mod check;
 mod engine_json;
@@ -27,16 +29,32 @@ use prost_reflect::{DynamicMessage, Value};
 pub const MAGIC: [u8; 4] = *b"IMST";
 
 /// The layout this crate reads and writes: `StyleFile.format_version`.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 3;
 
-/// The example of the tests, `tests/data`: a file and the settings in it as
-/// the engine's patch. Every port's tests read this file and write these
-/// settings to the same bytes.
+/// The looks the standard ships, each a style file like any other, with
+/// every setting in it: the files an engine ships and draws by when an app
+/// brings none of its own. An engine has no look in code.
+pub mod presets {
+    /// The day: `presets/day.json` as this crate writes it.
+    pub const DAY_FILE: &[u8] = include_bytes!("../presets/day.imstyle");
+    /// The day's settings in the engine's shape.
+    pub const DAY_SETTINGS: &str = include_str!("../presets/day.json");
+    /// The night: the dark map and its sky, with the zooms of the globe kept
+    /// in the day's colours by the stops of each colour. `presets/night.json` as this crate writes it.
+    pub const NIGHT_FILE: &[u8] = include_bytes!("../presets/night.imstyle");
+    /// The night's settings in the engine's shape.
+    pub const NIGHT_SETTINGS: &str = include_str!("../presets/night.json");
+}
+
+/// The example of the tests, `tests/data`: a file and the settings in it
+/// in the engine's shape, with what the presets leave null or at another
+/// variant (the camera's bounds, a pin drawn by paths). Every port's tests
+/// read this file and write these settings to the same bytes.
 pub mod example {
-    /// The file this crate writes of `PATCH`, engine version "0.5.0".
+    /// The file this crate writes of `SETTINGS`, engine version "0.5.0".
     pub const FILE: &[u8] = include_bytes!("../tests/data/example.imstyle");
     /// The settings in it, as `to_engine_json` gives them.
-    pub const PATCH: &str = include_str!("../tests/data/example.json");
+    pub const SETTINGS: &str = include_str!("../tests/data/example.json");
 }
 
 /// A file carried in a style file.
@@ -47,8 +65,8 @@ pub struct Asset {
     pub data: Vec<u8>,
 }
 
-/// A style file read: the settings that differ from the defaults, as a
-/// `Settings` message of the schema, and the files it carries.
+/// A style file: every setting of the map, as a `Settings` message of the
+/// schema, and the files it carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StyleFile {
     /// The engine that wrote it ("0.5.0"), for the record.
@@ -58,7 +76,8 @@ pub struct StyleFile {
 }
 
 impl StyleFile {
-    /// A file of no changes: every setting the default.
+    /// A file with no setting yet, to fill: it is written and read only
+    /// once `settings` holds every setting (`from_engine_json`).
     pub fn new(engine_version: impl Into<String>) -> Self {
         Self {
             engine_version: engine_version.into(),
@@ -77,7 +96,8 @@ pub enum ReadError {
     Malformed(String),
     /// A layout this crate does not know: a later one, or none.
     UnsupportedFormatVersion(u32),
-    /// It decodes, but holds values the schema does not allow.
+    /// It decodes, but holds values the schema does not allow, or leaves
+    /// settings out.
     Invalid(Vec<Problem>),
 }
 
@@ -91,7 +111,7 @@ impl std::fmt::Display for ReadError {
                 "the .imstyle file is of format {v}, this reader knows {FORMAT_VERSION}"
             ),
             Self::Invalid(problems) => {
-                write!(f, "the .imstyle file holds values out of their range:")?;
+                write!(f, "the .imstyle file does not hold the settings as the schema has them:")?;
                 for p in problems {
                     write!(f, "\n  {p}")?;
                 }
@@ -103,11 +123,25 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
-/// Reads a style file and checks it against the schema.
+/// The `format_version` a file starts with, field 1 as every writer writes
+/// it first, where it fits one byte.
+fn leading_format_version(body: &[u8]) -> Option<u32> {
+    match body {
+        [0x08, version, ..] if *version < 0x80 => Some(u32::from(*version)),
+        _ => None,
+    }
+}
+
+/// Reads a style file and checks it against the schema: every setting
+/// there, every value one the schema allows.
 pub fn read(bytes: &[u8]) -> Result<StyleFile, ReadError> {
     let body = bytes.strip_prefix(&MAGIC).ok_or(ReadError::NotAStyleFile)?;
     let message = DynamicMessage::decode(style_file_descriptor(), body)
-        .map_err(|e| ReadError::Malformed(e.to_string()))?;
+        .map_err(|e| match leading_format_version(body) {
+            // Another layout need not decode by this schema: say which it is.
+            Some(version) if version != FORMAT_VERSION => ReadError::UnsupportedFormatVersion(version),
+            _ => ReadError::Malformed(e.to_string()),
+        })?;
     let field = |name: &str| {
         message
             .get_field_by_name(name)

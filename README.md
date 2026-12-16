@@ -17,12 +17,14 @@ It is used by [ImmersiveMap Web](https://github.com/artembobkin/ImmersiveMapWeb)
 | `tile-flattening` | The ground flattener: stacked painted rings in, one layer of triangles that do not overlap out. |
 | `tile-prep` | A small MVT to vertex and index buffer preparer. |
 | `text-layout` | The layout of label text over the bundled font atlases' metrics. |
+| `system-glyphs` | The glyphs of the system's fonts for a host that names no glyph of a font (a browser's canvas, Android's `Paint`): the map's text cut into pieces, a character with its marks or a word of a script that joins its letters, that the host measures and draws whole, in reading order, numbered per tile or for the process. |
 | `ground-relief` | The decode of terrain tiles (Terrarium and Mapbox, WebP or PNG) to half-float heights. |
 | `layer-mesh` | The layers of an app's own data: GeoJSON to flat shapes, shapes to a mesh, the mesh file. |
 | `model-tile` | The model tile's format, read and written. |
 | `map-frame` | The per-frame logic: the tile placement planner, the label collision solve, the pin collision layout, the tile grid's frame. |
+| `tile-loading` | The rules of loading the tiles that no host owns: when a tile that failed is asked for again, by pauses that grow with its failures, and what the network coming back frees. No network, no clock and no timer. |
 | `map-worker` | What a host's worker runs: the tile parse as the settings configure it, the decode of a model tile. |
-| `map-render` | The native renderer: the tiles loaded by address, the hosted ones by default, or from a PMTiles archive (a file, or HTTP range requests), with a cache on disk, parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`: the ground and the roads, the labels, the buildings. A host hands it a surface and the gestures. Not built for WebAssembly. |
+| `map-render` | The native renderer: the tiles loaded by address, the hosted ones by default, or from a PMTiles archive (a file, or HTTP range requests), with a cache on disk, parsed on loader threads and drawn with wgpu on the shaders of `map-shaders`: the ground and the roads, the labels, the buildings and the trees among them (with the tree model a host hands it, `TileSettings::with_tree_model`). The labels' text comes from the baked atlases, or from the host's fonts (`TileSettings::with_system_glyphs`), drawn into an atlas as the tiles first show it. A tile that failed is asked for again by the rules of `tile-loading`. A host hands it a surface and the gestures, draws a frame when `MapEngine::retry_after` is up, and tells it of the network's return (`network_returned`). Not built for WebAssembly. |
 | `map-shaders` | The map's WGSL shaders, the one copy the web and the native renderer read, and the rule that puts a module together from the files it requires. |
 | `map-assets` | The files the ports read that are not code, one copy each: the overview archive of the globe, laid into the tiles of zooms 0 to 7, the label atlases and the POI sprites, and the tree model. |
 | `map-style-file` | The .imstyle file, the map's settings as protobuf: the schema in `proto/` (the one description every port reads and checks a file by, each setting's range in it), the read, the write and the check of a file, and the schema's table for the ports without protobuf reflection. |
@@ -39,7 +41,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --exclude map-render --target wasm32-unknown-unknown
 ```
 
-`map-render`'s tests draw on the machine's GPU (Vulkan first; `WGPU_BACKEND` names another) and skip themselves without one. `cargo run -p map-render --example frame` draws one frame of any place into an image, to look at what it draws without a device.
+`map-render`'s tests draw on the machine's GPU (Vulkan first; `WGPU_BACKEND` names another) and skip themselves without one. `cargo run -p map-render --example frame` draws one frame of any place into an image, to look at what it draws without a device. `cargo run --release -p map-render --example loading` measures how long the tiles of a camera take to load, and how long a map takes to fill in after the network comes back.
 
 Some tests read real tiles from a `fixtures` directory at the root of the workspace and skip themselves without it. ImmersiveMap Web downloads them (`npm run fixtures` there), and a symbolic link to its `fixtures` directory is enough. `FIXTURES` names another directory.
 

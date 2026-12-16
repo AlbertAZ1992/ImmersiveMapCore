@@ -15,13 +15,16 @@
 //! Each draw is one instance whose record (80 bytes, `LabelDraw`) carries
 //! its style and the first label (or road glyph) of its tile.
 //!
-//! The road names hide behind nothing yet: the scene test against the
-//! world's depth waits for the buildings (step 5), so the road scene is
-//! bound switched off.
+//! The road names hide behind the buildings from the file's zoom on, on the
+//! flat map (`LabelBaseSettings::road_names_hide_behind_buildings_from_zoom`):
+//! on those frames the world's depth is kept (`FrameContext::scene_depth`),
+//! and a pixel of a name is dropped where the world drew something nearer
+//! than the glyph's place on the road. On the other frames the road scene is
+//! bound switched off, over a one-texel depth.
 
 use std::sync::{Arc, Mutex};
 
-use map_style::style::{LabelFontWeight, LabelOpacity, LabelOpacityFrame, LabelTextStyle, RouteShieldShape};
+use map_style::style::{ColorId, LabelFontWeight, LabelOpacity, LabelOpacityFrame, LabelTextStyle, RouteShieldShape};
 use tile_parse::prepared_labels::RouteShieldRunStyle;
 
 use super::atlases::LabelAtlases;
@@ -29,6 +32,7 @@ use super::cache::{LabelSource, record};
 use super::prepare::{BaseLabelPrepare, LabelBaseSettings, LabelFrameInput, ROAD_GLYPH_FLOATS};
 use super::tile_labels::{LABEL_VERTEX_BYTES, TileLabels};
 use crate::frame::{FrameContext, FrameFormats, RenderSubsystem};
+use crate::tiles::buildings::SharedBuildingRise;
 use crate::render_layer::{RenderLayer, RenderPassAvailability};
 
 /// The frame's label sources, written by the tile subsystem as it plans and
@@ -102,18 +106,21 @@ fn grown_size(current: u64, needed: u64) -> u64 {
     size
 }
 
-/// The colour a label wears at a point of the globe's handover to the plane:
-/// the globe's at 0, its own at 1 and wherever it states no globe colour.
-pub fn color_at_handover(sphere: Option<[f32; 3]>, own: [f32; 3], handover: f64) -> [f32; 3] {
-    let Some(sphere) = sphere else { return own };
-    let t = handover.clamp(0.0, 1.0) as f32;
-    [0, 1, 2].map(|channel| sphere[channel] + (own[channel] - sphere[channel]) * t)
+/// The RGB of a colour of the frame's palette (`FrameContext::palette`),
+/// black for a place the palette does not have. The colour's alpha is not
+/// a label's: its opacity is its style's.
+pub fn palette_rgb(palette: &[f32], color: ColorId) -> [f32; 3] {
+    let at = color.index() as usize * map_style::style::Palette::FRAME_FLOATS_PER_COLOR;
+    match palette.get(at..at + 3) {
+        Some(rgb) => [rgb[0], rgb[1], rgb[2]],
+        None => [0.0; 3],
+    }
 }
 
 /// A text style's draw record: fill, halo, halo width and fill bias in pixels, opacity, halo softness.
-pub fn text_style_record(style: &LabelTextStyle, handover: f64, pixels_per_point: f64, opacity: f32) -> [f32; 16] {
-    let fill = color_at_handover(style.sphere_fill_color, style.fill_color, handover);
-    let stroke = color_at_handover(style.sphere_stroke_color, style.stroke_color, handover);
+pub fn text_style_record(style: &LabelTextStyle, palette: &[f32], pixels_per_point: f64, opacity: f32) -> [f32; 16] {
+    let fill = palette_rgb(palette, style.fill_color);
+    let stroke = palette_rgb(palette, style.stroke_color);
     let ppp = pixels_per_point as f32;
     let mut f = [0.0; 16];
     f[..3].copy_from_slice(&fill);
@@ -127,28 +134,25 @@ pub fn text_style_record(style: &LabelTextStyle, handover: f64, pixels_per_point
     f
 }
 
-/// A POI disc's draw record: `colorA` is the category plate, `colorB` the
-/// glyph tint (white), `colorC` the theme label stroke (light on Day, dark on
-/// Night/Dusk so `poiSpriteFragment` drops the daytime white rim), `params.z`
-/// the opacity.
-pub fn poi_style_record(style: &LabelTextStyle, opacity: f32) -> [f32; 16] {
+/// A POI disc's draw record: the plate's colour, the icon white, the opacity.
+pub fn poi_style_record(style: &LabelTextStyle, palette: &[f32], opacity: f32) -> [f32; 16] {
     let mut f = [0.0; 16];
-    f[..3].copy_from_slice(&style.fill_color);
+    f[..3].copy_from_slice(&palette_rgb(palette, style.fill_color));
     f[3] = 1.0;
     f[4..8].fill(1.0);
-    f[8..11].copy_from_slice(&style.stroke_color);
+    f[8..11].copy_from_slice(&palette_rgb(palette, style.stroke_color));
     f[11] = 1.0;
     f[14] = opacity;
     f
 }
 
 /// A route plate's draw record: fill, border, band, border width, corner radius, band share, shape.
-pub fn route_shield_record(style: &RouteShieldRunStyle) -> [f32; 16] {
-    let header = style.header_color.unwrap_or(style.fill_color);
+pub fn route_shield_record(style: &RouteShieldRunStyle, palette: &[f32]) -> [f32; 16] {
+    let header = palette_rgb(palette, style.header_color.unwrap_or(style.fill_color));
     let mut f = [0.0; 16];
-    f[..3].copy_from_slice(&style.fill_color);
+    f[..3].copy_from_slice(&palette_rgb(palette, style.fill_color));
     f[3] = 1.0;
-    f[4..7].copy_from_slice(&style.border_color);
+    f[4..7].copy_from_slice(&palette_rgb(palette, style.border_color));
     f[7] = 1.0;
     f[8..11].copy_from_slice(&header);
     f[11] = 1.0;
@@ -167,6 +171,8 @@ pub fn route_shield_record(style: &RouteShieldRunStyle) -> [f32; 16] {
 pub struct ScreenLabelSubsystem {
     device: wgpu::Device,
     sources: SharedLabelSources,
+    /// The frame's building rise, written by the tiles: the labels on the roofs stand on it.
+    building_rise: SharedBuildingRise,
     prepare: BaseLabelPrepare,
     label_opacity: LabelOpacity,
     pipelines: [wgpu::RenderPipeline; 3],
@@ -175,7 +181,12 @@ pub struct ScreenLabelSubsystem {
     frame_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     atlas_groups: [wgpu::BindGroup; 3],
+    scene_layout: wgpu::BindGroupLayout,
+    scene_uniform: wgpu::Buffer,
+    fallback_depth: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
+    /// The world depth `scene_group` is bound over (`SceneDepth::generation`), `None` for the fallback.
+    scene_bound: Option<u64>,
     frame_uniform: wgpu::Buffer,
     label_buffer: wgpu::Buffer,
     road_glyph_buffer: wgpu::Buffer,
@@ -187,7 +198,7 @@ pub struct ScreenLabelSubsystem {
 }
 
 impl ScreenLabelSubsystem {
-    pub fn new(device: &wgpu::Device, formats: FrameFormats, atlases: LabelAtlases, sources: SharedLabelSources) -> ScreenLabelSubsystem {
+    pub fn new(device: &wgpu::Device, formats: FrameFormats, atlases: LabelAtlases, sources: SharedLabelSources, building_rise: SharedBuildingRise, settings: LabelBaseSettings) -> ScreenLabelSubsystem {
         let (source, depth_as_float) = label_text_source(map_shaders::source("labels/shaders/label-text.wgsl").expect("map-shaders has the label shader"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("labels"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let scene_sample_type = if depth_as_float { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth };
@@ -243,6 +254,8 @@ impl ScreenLabelSubsystem {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
         };
+        // The field the text atlas keeps: the baked atlases' four channels, or the system's glyphs' one.
+        let constants = atlases.field.label_constants();
         let make = |label: &str, vertex: &str, fragment: &str| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -250,7 +263,7 @@ impl ScreenLabelSubsystem {
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some(vertex),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                     buffers: &[Some(wgpu::VertexBufferLayout { array_stride: LABEL_VERTEX_BYTES, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })],
                 },
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
@@ -260,7 +273,7 @@ impl ScreenLabelSubsystem {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                     targets: &[Some(wgpu::ColorTargetState { format: formats.color, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
@@ -279,7 +292,7 @@ impl ScreenLabelSubsystem {
             })
         };
         let atlas_groups = [atlas_group(&atlases.text, "label atlas bold"), atlas_group(&atlases.thin_text, "label atlas thin"), atlas_group(&atlases.poi_sprites, "poi sprites")];
-        // The road names' scene: off, over a one-texel depth, until there are buildings to hide behind.
+        // The road names' scene: off, over a one-texel depth, until a frame keeps the world's.
         let scene_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("road label scene"), size: ROAD_LABEL_SCENE_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let fallback_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("road label scene fallback"),
@@ -292,11 +305,7 @@ impl ScreenLabelSubsystem {
             view_formats: &[],
         });
         let fallback_view = fallback_depth.create_view(&wgpu::TextureViewDescriptor::default());
-        let scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("road label scene"),
-            layout: &scene_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: scene_uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fallback_view) }],
-        });
+        let scene_group = Self::scene_group(device, &scene_layout, &scene_uniform, &fallback_view);
         let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("label frame"), size: LABEL_FRAME_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let label_buffer = storage(device, "label records", 32 * 1024);
         let road_glyph_buffer = storage(device, "road glyph records", ROAD_GLYPH_RECORD_BYTES * 1024);
@@ -306,14 +315,19 @@ impl ScreenLabelSubsystem {
         ScreenLabelSubsystem {
             device: device.clone(),
             sources,
-            prepare: BaseLabelPrepare::new(LabelBaseSettings { road_names, ..LabelBaseSettings::default() }),
-            label_opacity: LabelOpacity::default(),
+            building_rise,
+            prepare: BaseLabelPrepare::new(LabelBaseSettings { road_names, ..settings }),
+            label_opacity: LabelOpacity::solid(),
             pipelines,
             road_pipeline,
             frame_layout,
             draw_layout,
             atlas_groups,
+            scene_layout,
+            scene_uniform,
+            fallback_depth: fallback_view,
             scene_group,
+            scene_bound: None,
             frame_uniform,
             label_buffer,
             road_glyph_buffer,
@@ -333,11 +347,61 @@ impl ScreenLabelSubsystem {
         })
     }
 
+    fn scene_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("road label scene"),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) }],
+        })
+    }
+
+    /// The camera zoom from which the road names hide behind the buildings
+    /// on the flat map, `None` where they never do or are not drawn: the
+    /// frames from there keep the world's depth for them.
+    pub fn hides_road_names_from_zoom(&self) -> Option<f64> {
+        let settings = self.prepare.settings();
+        settings.road_names.then_some(settings.road_names_hide_behind_buildings_from_zoom).flatten()
+    }
+
+    /// The road names' scene for the frame (`RoadLabelScene` in
+    /// `label-text.wgsl`): the GPU's camera matrix, whose depth is the world
+    /// pass's, the inverse of the CPU's, the eye and the drawable, with the
+    /// test on; all zero, the test off, on a frame that kept no world depth.
+    /// The group is bound over that depth, made again for a new texture.
+    fn write_scene(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
+        let mut scene = [0u8; ROAD_LABEL_SCENE_BYTES as usize];
+        let camera = &context.view.camera;
+        let kept = context.scene_depth.as_ref().and_then(|depth| map_geo::matrix::inverted(&camera.projection_view).map(|inverse| (depth, inverse)));
+        let depth = kept.as_ref().map(|(depth, _)| *depth);
+        if let Some((_, inverse)) = &kept {
+            let floats = context.projection_view.iter().copied().chain(inverse.iter().map(|&value| value as f32)).chain(camera.eye.iter().map(|&value| value as f32));
+            for (bytes, value) in scene.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+                bytes.copy_from_slice(&value.to_le_bytes());
+            }
+            scene[140..144].copy_from_slice(&1u32.to_le_bytes());
+            scene[144..148].copy_from_slice(&(context.draw_width as f32).to_le_bytes());
+            scene[148..152].copy_from_slice(&(context.draw_height as f32).to_le_bytes());
+        }
+        queue.write_buffer(&self.scene_uniform, 0, &scene);
+        let generation = depth.map(|depth| depth.generation);
+        if generation != self.scene_bound {
+            let view = depth.map_or(&self.fallback_depth, |depth| &depth.view);
+            self.scene_group = Self::scene_group(&self.device, &self.scene_layout, &self.scene_uniform, view);
+            self.scene_bound = generation;
+        }
+    }
+
     fn draw_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("label draws"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] })
     }
 
     /// The style's label opacity by zoom.
+    /// How the labels place, fade and reach from now on. Whether the road
+    /// names are drawn stays the device's.
+    pub fn set_base_settings(&mut self, settings: LabelBaseSettings) {
+        self.prepare.set_settings(settings);
+    }
+
     pub fn set_label_opacity(&mut self, opacity: LabelOpacity) {
         self.label_opacity = opacity;
     }
@@ -350,6 +414,11 @@ impl ScreenLabelSubsystem {
     /// The labels the last frame showed, at least partly: the base labels and the road names' instances.
     pub fn shown_count(&self) -> usize {
         self.prepare.alphas().iter().chain(self.prepare.road_alphas()).filter(|&&alpha| alpha > 0.0).count()
+    }
+
+    /// The base labels the last frame showed, at least partly, standing on a roof.
+    pub fn labels_on_roofs(&self) -> usize {
+        self.prepare.alphas().iter().zip(self.prepare.anchors()).filter(|(alpha, anchor)| **alpha > 0.0 && anchor[2] > 0.0).count()
     }
 
     /// The road names the last frame showed, at least partly, one per road and anchor.
@@ -368,20 +437,20 @@ impl ScreenLabelSubsystem {
     }
 
     /// The frame's draws in their order, with their records.
-    fn record_draws(&mut self, handover: f64, pixels_per_point: f64, opacity: LabelOpacityFrame) {
+    fn record_draws(&mut self, palette: &[f32], pixels_per_point: f64, opacity: LabelOpacityFrame) {
         self.draw_records.clear();
         self.draws.clear();
         let tiles: Vec<(Arc<TileLabels>, usize)> = self.prepare.cache.records.iter().filter(|record| record.count > 0).map(|record| (record.labels.clone(), record.start)).collect();
         for (tile, shift) in &tiles {
             let text = &tile.meta.text;
             for (span, style) in tile.runs.poi_icon_runs.iter().zip(&text.poi_icon_run_styles).filter(|(span, _)| span.vertex_count > 0) {
-                self.push_draw(Pipeline::Poi, Atlas::Poi, tile, *span, poi_style_record(style, opacity.opacity(style)), *shift);
+                self.push_draw(Pipeline::Poi, Atlas::Poi, tile, *span, poi_style_record(style, palette, opacity.opacity(style)), *shift);
             }
         }
         for (tile, shift) in &tiles {
             let text = &tile.meta.text;
             for (span, style) in tile.runs.route_shield_runs.iter().zip(&text.route_shield_run_styles).filter(|(span, _)| span.vertex_count > 0) {
-                self.push_draw(Pipeline::RouteShield, Atlas::Poi, tile, *span, route_shield_record(style), *shift);
+                self.push_draw(Pipeline::RouteShield, Atlas::Poi, tile, *span, route_shield_record(style, palette), *shift);
             }
         }
         for (tile, shift) in &tiles {
@@ -391,7 +460,7 @@ impl ScreenLabelSubsystem {
                     LabelFontWeight::Bold => Atlas::Bold,
                     LabelFontWeight::Thin => Atlas::Thin,
                 };
-                self.push_draw(Pipeline::Text, atlas, tile, *span, text_style_record(style, handover, pixels_per_point, opacity.opacity(style)), *shift);
+                self.push_draw(Pipeline::Text, atlas, tile, *span, text_style_record(style, palette, pixels_per_point, opacity.opacity(style)), *shift);
             }
         }
         // The road names, after every base label: their shift is the record's first glyph in the frame's glyph records.
@@ -405,7 +474,7 @@ impl ScreenLabelSubsystem {
                 LabelFontWeight::Thin => Atlas::Thin,
             };
             // The road names stand on the plane alone: the plane's colours.
-            self.push_draw(Pipeline::RoadText, atlas, tile, tile.runs.road_glyphs, text_style_record(style, 1.0, pixels_per_point, opacity.opacity(style)), *shift);
+            self.push_draw(Pipeline::RoadText, atlas, tile, tile.runs.road_glyphs, text_style_record(style, palette, pixels_per_point, opacity.opacity(style)), *shift);
         }
     }
 }
@@ -421,6 +490,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
 
     fn update(&mut self, context: &FrameContext, queue: &wgpu::Queue) {
         let sources = std::mem::take(&mut *self.sources.lock().expect("the label sources"));
+        let building_rise = self.building_rise.lock().expect("the building rise").clone();
         let view = context.view;
         let presentation = &view.presentation;
         let input = LabelFrameInput {
@@ -438,6 +508,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             time_seconds: context.time_seconds,
             flat_render_state: presentation.flat,
             globe: presentation.globe,
+            building_rise: &building_rise,
         };
         self.prepare.update(&input);
         *self.sources.lock().expect("the label sources") = sources;
@@ -446,7 +517,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             return;
         }
         let opacity = self.label_opacity.frame(context.planning_zoom);
-        self.record_draws(context.globe_handover, context.pixels_per_point, opacity);
+        self.record_draws(context.palette, context.pixels_per_point, opacity);
 
         // The frame: the screen matrix and the pixels per point, then the records.
         let mut frame = [0u8; LABEL_FRAME_BYTES as usize];
@@ -475,6 +546,7 @@ impl RenderSubsystem for ScreenLabelSubsystem {
             self.draw_group = Self::draw_group(&self.device, &self.draw_layout, &self.draw_buffer);
         }
         queue.write_buffer(&self.draw_buffer, 0, &self.draw_records);
+        self.write_scene(context, queue);
 
     }
 

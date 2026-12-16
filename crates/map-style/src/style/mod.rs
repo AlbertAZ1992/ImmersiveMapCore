@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! How a feature draws: the public style API (`MapStyle`,
-//! `VectorTileStyle`, `FeatureStyle` and its payloads, the GPU style tables
+//! `VectorTileStyle`, `FeatureStyle` and its payloads, the palette its
+//! colours are places of (`Palette`), the GPU style tables
 //! `TilePolygonStyle` and `TileLineStyle`), the runtime the parser asks
 //! (`MapStyleRuntime`), and the built-in style for the Protomaps basemap
 //! with its theme in [`default`].
@@ -20,6 +21,7 @@ pub mod default;
 mod feature_style;
 mod looks;
 mod map_style;
+mod palette;
 mod route_shield;
 mod small;
 mod tile_style;
@@ -34,7 +36,8 @@ pub use feature_style::{
 };
 pub use looks::{BaseColors, Hillshade, LabelOpacity, LabelOpacityFrame, TerrainOcclusion, TreePalette};
 pub use map_style::{AnyMapStyle, MapStyle, MapStyleRuntime, VectorTileMapStyle};
-pub use route_shield::{RouteShield, RouteShieldAppearance, RouteShieldShape, RouteShieldStyle};
+pub use palette::{ColorId, Palette, PaletteColor};
+pub use route_shield::{RouteShield, RouteShieldAppearance, RouteShieldLook, RouteShieldShape, RouteShieldSign, RouteShieldStyle};
 pub use small::{
     LabelPlacement, LabelTypeScale, LineGeometryStyle, OnewayArrowDecoration, PoiSpriteIcon, RoadDecorationKind,
     SurfaceLabelPlacement,

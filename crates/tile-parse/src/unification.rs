@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use map_style::style::{Palette, TilePolygonStyle};
 use serde::Serialize;
 use text_layout::LabelVertex;
 
@@ -32,11 +33,15 @@ use crate::tile::quarters;
 /// 3: a sharp level of detail of the buildings in a slot of its own (measured
 /// and dropped, docs/benchmarks/B21-building-levels.md).
 /// 4: the version 2 layout again, each building's distinct vertices held once.
-pub const PREPARED_FORMAT_VERSION: u32 = 4;
+/// 5: a style table's entry names a colour of the frame's palette and carries
+/// its flags (`TilePolygonStyle`), 8 bytes in place of the colour's 16, and a
+/// line style carries no globe look (`TileLineStyle`, 48 bytes in place of
+/// 68): the frame resolves the colours.
+pub const PREPARED_FORMAT_VERSION: u32 = 6;
 
 pub const ARENA_SPAN_ALIGNMENT: usize = 256;
 
-/// The GPU-side line parameters of one style, 68 bytes (the Swift
+/// The GPU-side line parameters of one style, 48 bytes (the Swift
 /// `TileLineStyle`, mirrored by `LineStyle` in tile-shading.wgsl).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
@@ -53,16 +58,12 @@ pub struct TileLineStyle {
     pub ramp_start_zoom: f32,
     pub ramp_end_zoom: f32,
     pub ramp_start_alpha: f32,
-    pub sphere_alpha: f32,
-    pub sphere_color: [f32; 3],
-    pub sphere_look_until_zoom: f32,
 }
 
 /// What a line pass says about a stroke, the inputs of `make_tile_line_style`
 /// (the fields of the Swift `LinePass` the unification reads).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinePassParameters {
-    pub color: [f32; 4],
     pub line_width: f64,
     pub line_width_points: f32,
     pub dash_length_points: f32,
@@ -72,9 +73,6 @@ pub struct LinePassParameters {
     pub point_width_world_lock_zoom: f32,
     /// (start width points, start zoom, end zoom, start alpha), zeros for none.
     pub point_width_ramp: [f32; 4],
-    pub sphere_alpha: f32,
-    pub sphere_color: Option<[f32; 3]>,
-    pub sphere_look_until_zoom: Option<f32>,
 }
 
 /// The GPU-side line parameters of one style. The edge threshold derives from
@@ -97,17 +95,15 @@ pub fn make_tile_line_style(p: &LinePassParameters) -> TileLineStyle {
         ramp_start_zoom: p.point_width_ramp[1],
         ramp_end_zoom: p.point_width_ramp[2],
         ramp_start_alpha: p.point_width_ramp[3],
-        sphere_alpha: p.sphere_alpha,
-        sphere_color: p.sphere_color.unwrap_or([p.color[0], p.color[1], p.color[2]]),
-        sphere_look_until_zoom: p.sphere_look_until_zoom.unwrap_or(0.0),
     }
 }
 
-/// One style as the tile bakes it: its colour, its zoom fade (x the zoom of
-/// zero alpha, y of full alpha) and its line parameters.
+/// One style as the tile bakes it: its style table entry (the colour's place
+/// in the palette with what the tile's passes are chosen by), its zoom fade
+/// (x the zoom of zero alpha, y of full alpha) and its line parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BakedStyle {
-    pub color: [f32; 4],
+    pub entry: TilePolygonStyle,
     pub zoom_fade: [f32; 2],
     pub line: TileLineStyle,
 }
@@ -117,11 +113,10 @@ impl BakedStyle {
     /// yields is what the fill shaders have always read.
     pub const FILL_RIBBON_WIDTH: f64 = 100.0;
 
-    /// A stroke, as the Swift `BakedStyle(pass:)`.
-    pub fn from_pass(pass: &map_style::style::LinePass) -> BakedStyle {
+    /// A stroke, as the Swift `BakedStyle(pass:palette:)`.
+    pub fn from_pass(pass: &map_style::style::LinePass, palette: &Palette) -> BakedStyle {
         let ramp = pass.point_width_ramp.map_or([0.0, 0.0, 0.0, 1.0], |r| [r.start_width_points, r.start_zoom, r.end_zoom, r.start_alpha]);
         let parameters = LinePassParameters {
-            color: pass.color,
             line_width: pass.line_geometry.line_width,
             line_width_points: pass.line_width_points,
             dash_length_points: pass.dash_length_points,
@@ -130,26 +125,25 @@ impl BakedStyle {
             dash_in_tile_units: pass.dash_in_tile_units,
             point_width_world_lock_zoom: pass.point_width_world_lock_zoom,
             point_width_ramp: ramp,
-            sphere_alpha: pass.sphere_alpha,
-            sphere_color: pass.sphere_color,
-            sphere_look_until_zoom: pass.sphere_look_until_zoom,
         };
-        BakedStyle { color: pass.color, zoom_fade: pass.zoom_fade.shader_pair(), line: make_tile_line_style(&parameters) }
+        BakedStyle {
+            entry: TilePolygonStyle::new(pass.color, palette),
+            zoom_fade: pass.zoom_fade.shader_pair(),
+            line: make_tile_line_style(&parameters),
+        }
     }
 
     /// A fill, baked as a stroke of its colour on the standard fill ribbon.
-    /// Its colour on the globe rides in the line style's sphere colour.
-    pub fn from_fill(fill: &map_style::style::FillStyle) -> BakedStyle {
+    pub fn from_fill(fill: &map_style::style::FillStyle, palette: &Palette) -> BakedStyle {
         let pass = map_style::style::LinePass {
             zoom_fade: fill.zoom_fade,
-            sphere_color: fill.sphere_color,
             ..map_style::style::LinePass::new(fill.key, fill.color, map_style::style::LineGeometryStyle::new(Self::FILL_RIBBON_WIDTH))
         };
-        Self::from_pass(&pass)
+        Self::from_pass(&pass, palette)
     }
 
-    pub fn from_extrusion(extrusion: &map_style::style::ExtrusionStyle) -> BakedStyle {
-        Self::from_pass(&map_style::style::LinePass::new(extrusion.key, extrusion.color, map_style::style::LineGeometryStyle::new(Self::FILL_RIBBON_WIDTH)))
+    pub fn from_extrusion(extrusion: &map_style::style::ExtrusionStyle, palette: &Palette) -> BakedStyle {
+        Self::from_pass(&map_style::style::LinePass::new(extrusion.key, extrusion.color, map_style::style::LineGeometryStyle::new(Self::FILL_RIBBON_WIDTH)), palette)
     }
 }
 
@@ -273,7 +267,7 @@ pub struct GeometryLayer {
     pub vertices: Vec<u8>,
     pub vertex_count: usize,
     pub indices: Vec<u32>,
-    pub styles: Vec<[f32; 4]>,
+    pub styles: Vec<TilePolygonStyle>,
     pub zoom_fades: Vec<[f32; 2]>,
     pub line_styles: Vec<TileLineStyle>,
     /// Ground only: the boundary between fills and ribbons, in index elements.
@@ -322,7 +316,7 @@ impl GeometryLayer {
     }
 
     fn push_style(&mut self, style: &BakedStyle) {
-        self.styles.push(style.color);
+        self.styles.push(style.entry);
         self.zoom_fades.push(style.zoom_fade);
         self.line_styles.push(style.line);
     }
@@ -402,7 +396,7 @@ pub struct ExtrudedLayer {
     pub vertices: Vec<u8>,
     pub vertex_count: usize,
     pub indices: Vec<u32>,
-    pub styles: Vec<[f32; 4]>,
+    pub styles: Vec<TilePolygonStyle>,
     /// (feature id, index start, index count), sorted by id then start.
     pub building_ranges: Vec<(u64, u32, u32)>,
     pub building_anchors: Vec<[f32; 2]>,
@@ -506,7 +500,7 @@ fn unify_extruded(extruded_by_style: &BTreeMap<u8, Vec<ParsedExtrudedMesh>>, sty
         }
         index_of.insert(*key, i as u8);
         if let Some(style) = styles.get(key) {
-            out.styles.push(style.color);
+            out.styles.push(style.entry);
         }
     }
     let passes: Vec<Option<usize>> = if keeps_quarters { (0..quarters::COUNT).map(Some).collect() } else { vec![None] };
@@ -608,6 +602,8 @@ pub struct GroundStyleRun {
 pub const RUN_ALPHA_OPAQUE: u32 = 1;
 pub const RUN_LINES_CLASS: u32 = 2;
 pub const RUN_FLATTENED: u32 = 4;
+/// Strokes of a translucent colour: the sphere draws them in the two phases
+/// that blend a stroke once, so they never darken where two cross.
 pub const RUN_SPHERE_VEILED: u32 = 8;
 
 #[derive(Debug, Clone, Copy, Serialize, Default)]
@@ -664,8 +660,17 @@ impl ArenaWriter {
         self.span(&data, values.len(), None);
     }
 
+    fn polygon_styles(&mut self, values: &[TilePolygonStyle]) {
+        let mut data = Vec::with_capacity(values.len() * TilePolygonStyle::BYTES);
+        for s in values {
+            data.extend_from_slice(&s.palette_index.to_le_bytes());
+            data.extend_from_slice(&s.flags.to_le_bytes());
+        }
+        self.span(&data, values.len(), None);
+    }
+
     fn line_styles(&mut self, values: &[TileLineStyle]) {
-        let mut data = Vec::with_capacity(values.len() * 68);
+        let mut data = Vec::with_capacity(values.len() * 48);
         for s in values {
             for c in [
                 s.width_points,
@@ -680,11 +685,6 @@ impl ArenaWriter {
                 s.ramp_start_zoom,
                 s.ramp_end_zoom,
                 s.ramp_start_alpha,
-                s.sphere_alpha,
-                s.sphere_color[0],
-                s.sphere_color[1],
-                s.sphere_color[2],
-                s.sphere_look_until_zoom,
             ] {
                 data.extend_from_slice(&c.to_le_bytes());
             }
@@ -721,7 +721,7 @@ impl ArenaWriter {
     fn geometry_layer(&mut self, layer: &GeometryLayer) {
         self.span(&layer.vertices, layer.vertex_count, None);
         self.indices(&layer.indices, layer.vertex_count);
-        self.floats(&layer.styles);
+        self.polygon_styles(&layer.styles);
         self.floats(&layer.zoom_fades);
         self.line_styles(&layer.line_styles);
     }
@@ -746,11 +746,12 @@ pub fn scan_ground_runs(ground: &GeometryLayer, flattened: bool) -> Vec<GroundSt
         let make = |style: i32, start: usize, count: usize| {
             let s = style as usize;
             let mut flags = class;
-            if ground.styles.get(s).is_some_and(|c| c[3] >= 1.0) {
-                flags |= RUN_ALPHA_OPAQUE;
-            }
-            if class & RUN_LINES_CLASS != 0 && ground.line_styles.get(s).is_some_and(|l| l.sphere_alpha < 1.0) {
-                flags |= RUN_SPHERE_VEILED;
+            if let Some(style) = ground.styles.get(s) {
+                if style.is_opaque() {
+                    flags |= RUN_ALPHA_OPAQUE;
+                } else if class & RUN_LINES_CLASS != 0 {
+                    flags |= RUN_SPHERE_VEILED;
+                }
             }
             GroundStyleRun { index_start: start as u32, index_count: count as u32, zoom_fade: ground.zoom_fades.get(s).copied().unwrap_or([0.0, 0.0]), flags }
         };
@@ -795,7 +796,7 @@ pub fn write_arena(unified: &UnifiedTile, ground_is_flattened: bool, trees: &[u8
     let ex = &unified.extruded;
     w.span(&ex.vertices, ex.vertex_count, None);
     w.indices(&ex.indices, ex.vertex_count);
-    w.floats(&ex.styles);
+    w.polygon_styles(&ex.styles);
     w.span(trees, trees.len() / 16, None);
     let (label_vertices, labels) = labels.split();
     let text_run_counts = TextRunCounts {
@@ -830,7 +831,24 @@ mod tests {
     use super::*;
 
     fn style(alpha: f32) -> BakedStyle {
-        BakedStyle { color: [1.0, 0.0, 0.0, alpha], zoom_fade: [0.0, 0.0], line: TileLineStyle { sphere_alpha: 1.0, ..Default::default() } }
+        let mut palette = Palette::default();
+        let color = palette.add(map_style::style::PaletteColor::new([1.0, 0.0, 0.0, alpha]));
+        BakedStyle { entry: TilePolygonStyle::new(color, &palette), zoom_fade: [0.0, 0.0], line: TileLineStyle::default() }
+    }
+
+    #[test]
+    fn a_translucent_colour_marks_its_ribbons_run_and_not_its_fills() {
+        let mut r = ReadingStageResult::default();
+        r.register_style(style(0.6), 3, LinePlacement::Ground);
+        r.append_ground(quad(0.0, 10.0), 3, LinePlacement::Ground);
+        let mut ribbon = quad(20.0, 30.0);
+        ribbon.make_line_class_fill();
+        r.append_ground(ribbon, 3, LinePlacement::Ground);
+        let u = unify(&r);
+        let runs = scan_ground_runs(&u.ground, false);
+        assert_eq!(runs[0].flags, 0);
+        assert_eq!(runs[1].flags, RUN_LINES_CLASS | RUN_SPHERE_VEILED);
+        assert_eq!(u.ground.styles[0].palette_index, Palette::ENGINE_COLOR_COUNT as u32);
     }
 
     fn quad(min: f32, max: f32) -> ParsedPolygon {
@@ -886,7 +904,8 @@ mod tests {
         assert!(meta.spans.iter().all(|s| s.byte_offset % ARENA_SPAN_ALIGNMENT == 0));
         assert_eq!(meta.spans[0].byte_count, 4 * 16);
         assert_eq!(meta.spans[1].index_width, Some(2));
-        assert_eq!(meta.spans[4].byte_count, 68);
+        assert_eq!(meta.spans[2].byte_count, TilePolygonStyle::BYTES, "one style table entry, its place and flags");
+        assert_eq!(meta.spans[4].byte_count, 48);
         assert_eq!(bytes.len() % ARENA_SPAN_ALIGNMENT, 0);
         let x = f32::from_le_bytes(bytes[16..20].try_into().unwrap());
         assert_eq!(x, 10.0, "the second vertex's x");

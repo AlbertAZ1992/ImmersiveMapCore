@@ -60,6 +60,23 @@ pub(crate) fn range(field: &FieldDescriptor) -> Option<(Option<f64>, Option<f64>
     Some((bound("min"), bound("max")))
 }
 
+/// A field's `apply`, how soon a change of it shows on an open map:
+/// `frame`, `tiles` or `renderer`, none where the field states none and
+/// takes the class of the field over it.
+pub(crate) fn apply(field: &FieldDescriptor) -> Option<&'static str> {
+    let options = field.options();
+    let ext = extension("apply");
+    if !options.has_extension(&ext) {
+        return None;
+    }
+    match options.get_extension(&ext).as_enum_number()? {
+        1 => Some("frame"),
+        2 => Some("tiles"),
+        3 => Some("renderer"),
+        _ => None,
+    }
+}
+
 pub(crate) fn variant(field: &FieldDescriptor) -> Option<String> {
     string_option(&field.options(), "variant")
 }
@@ -75,6 +92,11 @@ fn string_option(options: &prost_reflect::DynamicMessage, name: &str) -> Option<
 fn bool_option(options: &prost_reflect::DynamicMessage, name: &str) -> bool {
     let ext = extension(name);
     options.has_extension(&ext) && options.get_extension(&ext).as_bool() == Some(true)
+}
+
+/// Whether the field's string names an asset of the file.
+pub(crate) fn names_asset(field: &FieldDescriptor) -> bool {
+    bool_option(&field.options(), "asset")
 }
 
 /// Whether the oneof is a setting that may be null.
@@ -130,7 +152,11 @@ fn lower_camel(snake: &str) -> String {
 pub(crate) enum Shape {
     /// `[r, g, b]`, `[x, y, z]`, `[first, second]`: the fields in order.
     Tuple,
-    /// `{ zoom: value }`: `ZoomCurve`'s stops, `NumberMap`'s entries.
+    /// `{ zoom: value, interpolation }`: the stops of `ZoomCurve`,
+    /// `RgbCurve` and `RgbaCurve`. A colour's curve of one stop at zoom 0 is
+    /// the bare colour.
+    Curve,
+    /// `{ number: value }`: `NumberMap`'s entries.
     NumberRecord,
     /// `{ name: value }`: `StringMap`.
     StringRecord,
@@ -145,7 +171,8 @@ pub(crate) enum Shape {
 pub(crate) fn shape(message: &MessageDescriptor) -> Shape {
     match message.name() {
         "Rgb" | "Rgba" | "Vector3" | "Pair" => Shape::Tuple,
-        "ZoomCurve" | "NumberMap" => Shape::NumberRecord,
+        "ZoomCurve" | "RgbCurve" | "RgbaCurve" => Shape::Curve,
+        "NumberMap" => Shape::NumberRecord,
         "StringMap" => Shape::StringRecord,
         _ if is_union(message) => Shape::Union,
         name if name.ends_with("List")
@@ -212,6 +239,12 @@ fn field_json(field: &FieldDescriptor) -> Map<String, Json> {
     if let Some((min, max)) = range(field) {
         out.insert("range".into(), json!([min, max]));
     }
+    if let Some(class) = apply(field) {
+        out.insert("apply".into(), json!(class));
+    }
+    if names_asset(field) {
+        out.insert("asset".into(), json!(true));
+    }
     out
 }
 
@@ -220,8 +253,12 @@ fn field_json(field: &FieldDescriptor) -> Map<String, Json> {
 /// message lists its fields in order, each with its number, its protobuf
 /// name, the engine's `key`, its `type` (`double`, `bool`, `string`,
 /// `uint32`, `bytes`, `enum`, `message` or `map`, a map of strings), the
-/// `ref` of a message or enum, `repeated`, and its `range` as `[min, max]`
-/// (null for an open bound). A nullable setting is one field, its `number`
+/// `ref` of a message or enum, `repeated`, its `range` as `[min, max]`
+/// (null for an open bound), `asset: true` where its string names a file carried in the style file,
+/// and its `apply` where it states one (`frame`,
+/// `tiles` or `renderer`: how soon a change shows on an open map, held for
+/// everything under the field down to one that states its own, and
+/// `frame` under none). A nullable setting is one field, its `number`
 /// the value's and `nullNumber` the null's. A union (`union: true`) lists
 /// its variants, each with the engine's `variant`. An enum lists its values
 /// as `[number, literal]`. One line of JSON; the comments of the schema are

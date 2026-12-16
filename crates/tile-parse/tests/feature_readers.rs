@@ -15,7 +15,7 @@ use std::sync::Arc;
 use map_style::adaptation::{GlyphCoverage, TileLabelDecisions};
 use map_style::style::{
     AnyMapStyle, FeatureStyle, FeatureStyleContext, FillStyle, LabelFontWeight, LabelTextStyle, LineGeometryStyle, LinePass, MapStyleRuntime,
-    OnewayArrowDecoration, PointLabelOptions, PointLabelStyle, RoadDecorationKind, RoadPassRole, RoadStyle, RoadTier, RouteShield,
+    OnewayArrowDecoration, Palette, PointLabelOptions, PointLabelStyle, RoadDecorationKind, RoadPassRole, RoadStyle, RoadTier, RouteShield,
     RouteShieldAppearance, RouteShieldStyle, VectorTileMapStyle, VectorTileStyle, WaterNameKind,
 };
 use map_style::support::{LabelFallbackPolicy, LabelLanguage};
@@ -147,7 +147,7 @@ fn decisions(runtime: &MapStyleRuntime, language: LabelLanguage, coverage: Glyph
 }
 
 fn text_style(key: i32, size: f32, weight: LabelFontWeight) -> LabelTextStyle {
-    LabelTextStyle { key, ..LabelTextStyle::new([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], 0.1, size, weight) }
+    LabelTextStyle { key, ..LabelTextStyle::new(Palette::id_of_style_color_at(0), Palette::id_of_style_color_at(1), 0.1, size, weight) }
 }
 
 /// Every feature a road of one fill stroke with a name along it, as the
@@ -158,17 +158,37 @@ struct RoadLabelStyle {
 }
 
 impl VectorTileStyle for RoadLabelStyle {
+    fn base_colors(&self) -> map_style::style::BaseColors {
+        map_style::style::BaseColors { map: [0.0; 4].into(), north_cap: [0.0; 4].into(), south_cap: [0.0; 4].into() }
+    }
+
+    fn hillshade(&self) -> map_style::style::Hillshade {
+        map_style::style::Hillshade::none()
+    }
+
+    fn terrain_occlusion(&self) -> map_style::style::TerrainOcclusion {
+        map_style::style::TerrainOcclusion::none()
+    }
+
+    fn tree_palette(&self) -> map_style::style::TreePalette {
+        map_style::style::TreePalette { crown_color: [0.0; 3].into(), crown_shade_color: [0.0; 3].into(), trunk_color: [0.0; 3].into() }
+    }
+
+    fn label_opacity(&self) -> map_style::style::LabelOpacity {
+        map_style::style::LabelOpacity::solid()
+    }
+
     fn cache_fingerprint(&self) -> u32 {
         1
     }
 
     fn make_style(&self, _feature: &FeatureStyleContext<'_>) -> FeatureStyle {
         let shields = self.shields.then(|| {
-            RouteShieldStyle::new(vec![RouteShield { text: "M9".to_owned(), appearance: RouteShieldAppearance::new([0.8, 0.0, 0.0], [1.0, 1.0, 1.0]) }])
+            RouteShieldStyle::new(vec![RouteShield { text: "M9".to_owned(), appearance: RouteShieldAppearance::new(Palette::id_of_style_color_at(1), Palette::id_of_style_color_at(0)) }])
         });
         FeatureStyle::Road(RoadStyle {
-            fill: Some(LinePass::new(1, [1.0, 1.0, 1.0, 1.0], LineGeometryStyle::new(8.0))),
-            paint: if self.oneway { vec![LinePass::new(2, [0.5, 0.5, 0.5, 1.0], LineGeometryStyle::new(8.0))] } else { Vec::new() },
+            fill: Some(LinePass::new(1, Palette::id_of_style_color_at(0), LineGeometryStyle::new(8.0))),
+            paint: if self.oneway { vec![LinePass::new(2, Palette::id_of_style_color_at(0), LineGeometryStyle::new(8.0))] } else { Vec::new() },
             decoration: if self.oneway { RoadDecorationKind::OnewayArrow(OnewayArrowDecoration::default()) } else { RoadDecorationKind::None },
             tier: RoadTier::Automobile,
             label: Some(text_style(1, 12.0, LabelFontWeight::Thin)),
@@ -187,7 +207,7 @@ impl FallbackWaterLabelStyle {
     fn water_style(text: Option<LabelTextStyle>) -> FeatureStyle {
         match text {
             Some(text) => FeatureStyle::PointLabel(PointLabelStyle::new(text.key as u8, text, PointLabelOptions::default())),
-            None => FeatureStyle::Fill(FillStyle::new(1, [1.0, 1.0, 1.0, 1.0])),
+            None => FeatureStyle::Fill(FillStyle::new(1, Palette::id_of_style_color_at(0))),
         }
     }
 
@@ -201,6 +221,26 @@ impl FallbackWaterLabelStyle {
 }
 
 impl VectorTileStyle for FallbackWaterLabelStyle {
+    fn base_colors(&self) -> map_style::style::BaseColors {
+        map_style::style::BaseColors { map: [0.0; 4].into(), north_cap: [0.0; 4].into(), south_cap: [0.0; 4].into() }
+    }
+
+    fn hillshade(&self) -> map_style::style::Hillshade {
+        map_style::style::Hillshade::none()
+    }
+
+    fn terrain_occlusion(&self) -> map_style::style::TerrainOcclusion {
+        map_style::style::TerrainOcclusion::none()
+    }
+
+    fn tree_palette(&self) -> map_style::style::TreePalette {
+        map_style::style::TreePalette { crown_color: [0.0; 3].into(), crown_shade_color: [0.0; 3].into(), trunk_color: [0.0; 3].into() }
+    }
+
+    fn label_opacity(&self) -> map_style::style::LabelOpacity {
+        map_style::style::LabelOpacity::solid()
+    }
+
     fn cache_fingerprint(&self) -> u32 {
         1
     }
@@ -262,7 +302,7 @@ fn parse_road(style: RoadLabelStyle, language: LabelLanguage, labels_enabled: bo
     let tile = Tile::new(14, 0, 0);
     let layers = prepare_layers(&decoded, tile, &runtime);
     let mut result = ReadingStageResult::default();
-    read_lines(&layers, &LineFeatureReader::new(&decisions, &options), tile, &mut result);
+    read_lines(&layers, &LineFeatureReader::new(&decisions, &options, &runtime.palette), tile, &mut result);
     result
 }
 
@@ -306,7 +346,7 @@ fn a_signed_road_stands_its_signs_once_near_the_centre() {
     assert_eq!(sign.text, "M9");
     assert_eq!(sign.position, [1920, 2048]);
     assert_eq!(sign.text_style.key, 1);
-    assert_eq!(sign.text_style.fill_color, [1.0, 1.0, 1.0]);
+    assert_eq!(sign.text_style.fill_color, Palette::id_of_style_color_at(0), "the number wears the sign's text colour");
     assert_eq!(sign.text_style.halo_em, 0.0);
 }
 

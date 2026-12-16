@@ -21,14 +21,14 @@ use tile_parse::parser::TileMvtParser;
 use tile_parse::tile::Tile;
 use tile_parse::unification::TileArenaMeta;
 
-/// What a worker is configured with, as JSON (camelCase).
+/// What a worker is configured with, as JSON (camelCase): every value the
+/// host's, read from the settings it draws by. Nothing is left out.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 struct ParserConfig {
-    /// "light" or "night": the built-in palette the theme starts from.
-    palette: String,
-    /// A whole theme, in place of the palette's.
-    theme: Option<ProtomapsBasemapTheme>,
+    /// The theme of the built-in style, whole: the one of the settings'
+    /// style file (`mapStyle.theme`).
+    theme: ProtomapsBasemapTheme,
     language: LabelLanguage,
     fallback_policy: LabelFallbackPolicy,
     /// The code points the label atlases carry. Not read where the host
@@ -37,15 +37,9 @@ struct ParserConfig {
     options: OptionsConfig,
 }
 
-impl Default for ParserConfig {
-    fn default() -> Self {
-        ParserConfig { palette: "light".into(), theme: None, language: LabelLanguage::default(), fallback_policy: LabelFallbackPolicy::default(), glyphs: Vec::new(), options: OptionsConfig::default() }
-    }
-}
-
 /// `TileParseOptions` as the settings tree states it.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 struct OptionsConfig {
     labels_enabled: bool,
     add_test_borders: bool,
@@ -57,24 +51,6 @@ struct OptionsConfig {
     ground_relief_enabled: bool,
     tree_minimum_source_zoom: Option<i32>,
     tree_maximum_per_tile: i32,
-}
-
-impl Default for OptionsConfig {
-    fn default() -> Self {
-        let basic = TileParseOptions::basic(true, 14);
-        OptionsConfig {
-            labels_enabled: basic.labels_enabled,
-            add_test_borders: basic.add_test_borders,
-            building_minimum_source_zoom: basic.building_minimum_source_zoom,
-            building_deepest_source_zoom: basic.building_deepest_source_zoom,
-            ground_flattening_from_tile_zoom: basic.ground_flattening_from_tile_zoom,
-            ground_flattening_grid: basic.ground_flattening_grid,
-            ground_flattening_grid_by_tile_zoom: basic.ground_flattening_grid_by_tile_zoom.iter().map(|(z, g)| (z.to_string(), *g)).collect(),
-            ground_relief_enabled: basic.ground_relief_enabled,
-            tree_minimum_source_zoom: basic.tree_minimum_source_zoom,
-            tree_maximum_per_tile: basic.tree_maximum_per_tile,
-        }
-    }
 }
 
 impl OptionsConfig {
@@ -122,8 +98,8 @@ pub struct ParsedTile {
 }
 
 impl TileParser {
-    /// `config` is the JSON of `ParserConfig`. An empty string takes every
-    /// default. The labels are set with the bundled atlases' glyphs.
+    /// `config` is the JSON of `ParserConfig`, every value in it. The
+    /// labels are set with the bundled atlases' glyphs.
     pub fn new(config: &str) -> Result<TileParser, String> {
         Self::build(config, None)
     }
@@ -135,12 +111,8 @@ impl TileParser {
     }
 
     fn build(config: &str, source: Option<Arc<dyn GlyphSource>>) -> Result<TileParser, String> {
-        let config: ParserConfig = if config.trim().is_empty() { ParserConfig::default() } else { serde_json::from_str(config).map_err(|e| format!("parser config: {e}"))? };
-        let style = match (config.theme, config.palette.as_str()) {
-            (Some(theme), _) => ProtomapsBasemapMapStyle::new(theme),
-            (None, "night") => ProtomapsBasemapMapStyle::night(),
-            (None, _) => ProtomapsBasemapMapStyle::default(),
-        };
+        let config: ParserConfig = serde_json::from_str(config).map_err(|e| format!("parser config: {e}"))?;
+        let style = ProtomapsBasemapMapStyle::new(config.theme);
         let runtime = MapStyleRuntime::new(&AnyMapStyle::new(&style));
         let (layout, coverage) = match source {
             Some(source) => {

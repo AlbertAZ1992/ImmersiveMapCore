@@ -44,6 +44,10 @@ pub struct ViewInput {
     pub forced_surface: Option<SurfaceMode>,
     /// How far the ground relief falls and rises about the plane, in world units, `None` off the relief.
     pub relief_heights: Option<(f64, f64)>,
+    /// Where the point the camera looks at is drawn from the middle of the
+    /// drawable, in normalized device coordinates, y up
+    /// (`CameraFrame::center_offset_ndc`): zero without a camera padding.
+    pub center_offset_ndc: [f64; 2],
 }
 
 /// A frame's view. The coverage is the resolver's own, valid until its next frame.
@@ -64,6 +68,7 @@ struct Fingerprint {
     camera_state: CameraState,
     draw_width: f64,
     draw_height: f64,
+    center_offset_ndc: [f64; 2],
     target_zoom: i32,
     flat: bool,
     globe_transition: f64,
@@ -92,7 +97,7 @@ impl FrameView {
     /// The frame's view, `None` for an empty drawable.
     pub fn resolve(&mut self, settings: &ViewSettings, input: &ViewInput) -> Option<View<'_>> {
         let presentation = Presentation::resolve(&input.camera_state, &settings.presentation, input.forced_surface);
-        let camera = CameraFrame::resolve(&input.camera_state, presentation.transition, input.draw_width, input.draw_height)?;
+        let camera = CameraFrame::resolve_off_center(&input.camera_state, presentation.transition, input.draw_width, input.draw_height, input.center_offset_ndc)?;
         let target_zoom = target_zoom(input.planning_zoom, settings.maximum_zoom_level);
         // The frame is drawn by the rules of the set its planning zoom falls
         // in. Not the target zoom: that stops at the tileset's deepest zoom,
@@ -104,6 +109,7 @@ impl FrameView {
             print.camera_state == input.camera_state
                 && print.draw_width == input.draw_width
                 && print.draw_height == input.draw_height
+                && print.center_offset_ndc == input.center_offset_ndc
                 && print.target_zoom == target_zoom
                 && print.flat == flat
                 && print.globe_transition == presentation.globe.transition
@@ -131,6 +137,7 @@ impl FrameView {
                 camera_state: input.camera_state,
                 draw_width: input.draw_width,
                 draw_height: input.draw_height,
+                center_offset_ndc: input.center_offset_ndc,
                 target_zoom,
                 flat,
                 globe_transition: presentation.globe.transition,
@@ -150,12 +157,12 @@ mod tests {
     use map_geo::projection::world_mercator;
 
     fn settings() -> ViewSettings {
-        ViewSettings { presentation: PresentationSettings::default(), maximum_zoom_level: 15, raster_band_margin_share: 0.0, rule_sets: RingRuleSets::default() }
+        ViewSettings { presentation: crate::test_support::day_presentation(), maximum_zoom_level: 15, raster_band_margin_share: 0.0, rule_sets: RingRuleSets::default() }
     }
 
     fn input(zoom: f64, pitch_degrees: f64) -> ViewInput {
         let center = world_mercator(40.7f64.to_radians(), (-74.0f64).to_radians());
-        ViewInput { camera_state: CameraState::new(center, zoom, 0.3, pitch_degrees.to_radians()), planning_zoom: zoom, draw_width: 1024.0, draw_height: 768.0, forced_surface: None, relief_heights: None }
+        ViewInput { camera_state: CameraState::new(center, zoom, 0.3, pitch_degrees.to_radians()), planning_zoom: zoom, draw_width: 1024.0, draw_height: 768.0, forced_surface: None, relief_heights: None, center_offset_ndc: [0.0, 0.0] }
     }
 
     #[test]
@@ -192,6 +199,10 @@ mod tests {
         let other = frame_view.resolve(&settings, &turned).expect("a view").content.clone();
         assert_ne!(other.targets, first.targets);
         assert_ne!(other.coverage_version, first.coverage_version);
+        // A camera padding alone moves what is in view: the coverage is planned again.
+        let padded = frame_view.resolve(&settings, &ViewInput { center_offset_ndc: [0.0, 0.9], ..turned }).expect("a view").content.clone();
+        assert_ne!(padded.targets, other.targets);
+        assert_ne!(padded.coverage_version, other.coverage_version);
         // The deepest zoom of the tileset caps the target zoom, and the rule set is still the camera zoom's.
         let deep = frame_view.resolve(&settings, &input(18.3, 30.0)).expect("a view");
         assert_eq!(deep.target_zoom, 15);

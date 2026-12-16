@@ -15,6 +15,15 @@
 // which pass NaN through or reject it where `clamp` would panic.
 #![allow(clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord)]
 
+// The tests' support names the crate as the integration tests do.
+#[cfg(test)]
+extern crate self as map_camera;
+
+/// The day's settings, which the tests move the camera by.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
 pub mod bounds;
 pub mod controller;
 pub mod flight;

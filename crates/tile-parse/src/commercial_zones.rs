@@ -202,7 +202,7 @@ pub fn append_synthesized_commercial_zones(
     polygon.wind_counter_clockwise();
 
     result.register_style(
-        BakedStyle::from_fill(&commercial_fill),
+        BakedStyle::from_fill(&commercial_fill, &style.palette),
         commercial_fill.key,
         LinePlacement::Ground,
     );
@@ -220,11 +220,11 @@ fn active_commercial_fill(tile: Tile, style: &MapStyleRuntime) -> Option<FillSty
     let FeatureStyle::Fill(com_fill) = com_style else {
         return None;
     };
-    if com_fill.color[3] <= 0.0 {
+    if style.palette.get(com_fill.color).resolved(0.0)[3] <= 0.0 {
         return None;
     }
     if let FeatureStyle::Fill(res_fill) = res_style
-        && com_fill.color == res_fill.color
+        && style.palette.get(com_fill.color) == style.palette.get(res_fill.color)
     {
         return None;
     }

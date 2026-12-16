@@ -8,11 +8,13 @@
 
 use std::io::Read;
 
-use super::archive::{Archive, ArchiveError, http_agent, inflate};
+use super::archive::{Archive, ArchiveError, http_agent, inflate, retry_after};
 
 /// What a host answered: its status and the body.
 pub struct Answer {
     pub status: u16,
+    /// The answer's `Retry-After`, in seconds: how long a 429 asks to be left alone.
+    pub retry_after: Option<f64>,
     pub body: Vec<u8>,
 }
 
@@ -34,9 +36,10 @@ impl TileAddresses {
             let unreachable = |error: String| ArchiveError::Unreachable(error);
             let mut response = agent.get(url).config().http_status_as_error(false).build().call().map_err(|error| unreachable(error.to_string()))?;
             let status = response.status().as_u16();
+            let retry_after = retry_after(response.headers());
             let mut body = Vec::new();
             response.body_mut().as_reader().read_to_end(&mut body).map_err(|error| unreachable(error.to_string()))?;
-            Ok(Answer { status, body })
+            Ok(Answer { status, retry_after, body })
         })
     }
 
@@ -60,7 +63,7 @@ impl TileAddresses {
         match answer.status {
             200 => inflate(answer.body).map(Some),
             204 | 404 | 410 => Ok(None),
-            status => Err(ArchiveError::Unreachable(format!("{url} answered {status}"))),
+            status => Err(ArchiveError::Refused { status, retry_after: answer.retry_after, what: format!("{url} answered {status}") }),
         }
     }
 }
@@ -117,7 +120,7 @@ mod tests {
 
     fn answering(status: u16, body: &[u8]) -> TileAddresses {
         let body = body.to_vec();
-        TileAddresses::with_fetch(TEMPLATE, 15, move |_| Ok(Answer { status, body: body.clone() }))
+        TileAddresses::with_fetch(TEMPLATE, 15, move |_| Ok(Answer { status, retry_after: None, body: body.clone() }))
     }
 
     #[test]
@@ -126,7 +129,7 @@ mod tests {
         let log = asked.clone();
         let addresses = TileAddresses::with_fetch(TEMPLATE, 15, move |url| {
             log.lock().expect("not poisoned").push(url.to_owned());
-            Ok(Answer { status: 200, body: vec![1, 2, 3] })
+            Ok(Answer { status: 200, retry_after: None, body: vec![1, 2, 3] })
         });
         assert_eq!(addresses.tile(14, 9904, 5121), Ok(Some(vec![1, 2, 3])));
         assert_eq!(addresses.tile(16, 0, 0), Ok(None), "deeper than there are tiles: not asked for");
@@ -147,7 +150,7 @@ mod tests {
             assert_eq!(answering(status, b"").tile(0, 0, 0), Ok(None), "{status}");
         }
         for status in [403, 429, 500, 503] {
-            assert!(matches!(answering(status, b"").tile(0, 0, 0), Err(ArchiveError::Unreachable(_))), "{status}");
+            assert!(matches!(answering(status, b"").tile(0, 0, 0), Err(ArchiveError::Refused { status: refused, .. }) if refused == status), "{status}");
         }
     }
 

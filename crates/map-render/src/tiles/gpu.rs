@@ -20,9 +20,9 @@ pub const ROAD_ROLES: usize = 5;
 const GEOMETRY_LAYERS: usize = 1 + ROAD_STRUCTURES * ROAD_ROLES + 1;
 const SPANS_PER_LAYER: usize = 5;
 /// Byte strides of the style tables (`ArenaStride`).
-const POLYGON_STYLE_BYTES: usize = 16;
+const POLYGON_STYLE_BYTES: usize = map_style::style::TilePolygonStyle::BYTES;
 const ZOOM_FADE_BYTES: usize = 8;
-const LINE_STYLE_BYTES: usize = 68;
+const LINE_STYLE_BYTES: usize = map_style::style::TileLineStyle::BYTES;
 
 /// What the road pass reads of a road style before drawing (`RoadStyleInfo`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,6 +117,16 @@ impl ExtrudedGeometry {
     }
 }
 
+/// The tile's trees (`TreeInstances`): their instances in the arena, in
+/// quarters sorted by priority.
+pub struct TreeGeometry {
+    /// Bytes into the arena of the first tree.
+    pub byte_offset: u64,
+    pub count: u32,
+    /// Where each quarter's trees start, the last the count: empty for a tile kept whole.
+    pub quarter_starts: Vec<u32>,
+}
+
 pub struct GpuTile {
     pub buffer: wgpu::Buffer,
     pub byte_length: u64,
@@ -126,6 +136,8 @@ pub struct GpuTile {
     pub bridge_overlay: GpuGeometryLayer,
     /// `None` for a tile without buildings, or whose spans are not whole extruded vertices (an arena of another format).
     pub extruded: Option<ExtrudedGeometry>,
+    /// `None` for a tile without trees.
+    pub trees: Option<TreeGeometry>,
     /// The tile's labels: their records, run styles and runs in the arena.
     pub labels: std::sync::Arc<TileLabels>,
 }
@@ -135,6 +147,10 @@ impl GpuTile {
     pub fn road(&self, structure: usize, role: usize) -> &GpuGeometryLayer {
         &self.roads[structure * ROAD_ROLES + role]
     }
+}
+
+fn u32_at(arena: &[u8], at: usize) -> u32 {
+    arena.get(at..at + 4).map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
 }
 
 fn f32_at(arena: &[u8], at: usize) -> f32 {
@@ -152,7 +168,8 @@ fn read_road_styles(arena: &[u8], styles: &ArenaSpan, fades: &ArenaSpan, lines: 
             let fade = fades.byte_offset + i * ZOOM_FADE_BYTES;
             let line = lines.byte_offset + i * LINE_STYLE_BYTES;
             RoadStyleInfo {
-                is_alpha_opaque: f32_at(arena, styles.byte_offset + i * POLYGON_STYLE_BYTES + 12) >= 1.0,
+                // TilePolygonStyle: the palette index at 0, the flags at 4.
+                is_alpha_opaque: u32_at(arena, styles.byte_offset + i * POLYGON_STYLE_BYTES + 4) & map_style::style::TilePolygonStyle::OPAQUE_FLAG != 0,
                 zoom_fade: [f32_at(arena, fade), f32_at(arena, fade + 4)],
                 // LineStyle: dashLengthPoints at 4, rampStartZoom at 36, rampEndZoom at 40, rampStartAlpha at 44.
                 is_dashed: f32_at(arena, line + 4) > 0.0,
@@ -166,6 +183,12 @@ fn read_road_styles(arena: &[u8], styles: &ArenaSpan, fades: &ArenaSpan, lines: 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArenaMismatch(pub String);
+
+/// Where a prepared tile's label vertices lie in its arena.
+pub fn label_runs(meta: &TileArenaMeta) -> Result<LabelRuns, String> {
+    // The label slots follow the geometry layers, the buildings' three spans and the trees'.
+    LabelRuns::read(&meta.spans, GEOMETRY_LAYERS * SPANS_PER_LAYER + 4, &meta.text_run_counts, &meta.labels.text)
+}
 
 /// Uploads a prepared tile and makes its layers' views. Fails when the
 /// spans do not fit the arena: the tile is then taken as unreadable.
@@ -181,8 +204,7 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     // The buffer's size is a multiple of 4, as a buffer mapped at creation must be.
     let mut contents = arena.to_vec();
     contents.resize(arena.len().div_ceil(4).max(4) * 4, 0);
-    // The label slots follow the geometry layers, the buildings' three spans and the trees'.
-    let label_runs = LabelRuns::read(&meta.spans, GEOMETRY_LAYERS * SPANS_PER_LAYER + 4, &meta.text_run_counts, &meta.labels.text).map_err(ArenaMismatch)?;
+    let label_runs = label_runs(&meta).map_err(ArenaMismatch)?;
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("tile arena"), contents: &contents, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE });
     let mut road_index = 0;
     let mut layers: Vec<GpuGeometryLayer> = (0..GEOMETRY_LAYERS)
@@ -225,7 +247,7 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
     // The buildings' three spans follow the geometry layers.
     let [vertices, indices, styles] = std::array::from_fn(|i| meta.spans[GEOMETRY_LAYERS * SPANS_PER_LAYER + i]);
     let width = if indices.index_width == Some(2) { 2 } else { 4 };
-    let extruded = (indices.element_count > 0 && styles.byte_count >= 16 && vertices.byte_count as u64 == vertices.element_count as u64 * crate::tiles::buildings::EXTRUDED_VERTEX_STRIDE && indices.byte_offset % width == 0).then(|| ExtrudedGeometry {
+    let extruded = (indices.element_count > 0 && styles.byte_count >= POLYGON_STYLE_BYTES && vertices.byte_count as u64 == vertices.element_count as u64 * crate::tiles::buildings::EXTRUDED_VERTEX_STRIDE && indices.byte_offset % width == 0).then(|| ExtrudedGeometry {
         vertex_offset: vertices.byte_offset as u64,
         vertex_byte_count: vertices.byte_count as u64,
         first_index: (indices.byte_offset / width) as u32,
@@ -241,6 +263,13 @@ pub fn create_gpu_tile(device: &wgpu::Device, styles_layout: &wgpu::BindGroupLay
         }),
         quarter_index_starts: meta.building_quarter_index_starts.clone(),
     });
+    // The trees' span follows the buildings'.
+    let trees = meta.spans[GEOMETRY_LAYERS * SPANS_PER_LAYER + 3];
+    let trees = (trees.element_count > 0 && trees.byte_count as u64 == trees.element_count as u64 * crate::tiles::trees::TREE_INSTANCE_STRIDE).then(|| TreeGeometry {
+        byte_offset: trees.byte_offset as u64,
+        count: trees.element_count as u32,
+        quarter_starts: meta.tree_quarter_starts.clone(),
+    });
     let labels = TileLabels::new(buffer.clone(), meta.labels, label_runs);
-    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, extruded, labels })
+    Ok(GpuTile { byte_length: contents.len() as u64, buffer, ground, roads, bridge_overlay, extruded, trees, labels })
 }

@@ -15,7 +15,7 @@
 mod support;
 
 use map_style::schema::FeatureGeometry;
-use map_style::style::default::{ProtomapsBasemapDefaultMapStyle, ProtomapsBasemapTheme};
+use map_style::style::default::ProtomapsBasemapDefaultMapStyle;
 use map_style::style::{FeatureStyle, LabelFontWeight, LabelPlacement, LabelTypeScale, SurfaceLabelPlacement};
 use mvt::Value;
 use support::*;
@@ -181,7 +181,7 @@ fn the_name_of_a_land_leaves_the_street_zooms() {
     assert_eq!(max(place("country", "country", None, vec![], 10)), 8.0);
     assert_eq!(max(place("region", "state", None, vec![], 10)), 10.0);
     assert_eq!(max(city(None)), f32::INFINITY);
-    let deeper = ProtomapsBasemapDefaultMapStyle::new(ProtomapsBasemapTheme::default().with_label_visibility(|visibility| {
+    let deeper = ProtomapsBasemapDefaultMapStyle::new(day_theme().with_label_visibility(|visibility| {
         visibility.country_maximum_zoom = 6;
         visibility.region_maximum_zoom = 12;
     }));

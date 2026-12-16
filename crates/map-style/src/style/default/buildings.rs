@@ -5,7 +5,7 @@
 //! with the theme's extrusion off, the footprints as flat fills.
 
 use crate::schema::{FeatureFacts, FeatureProperties};
-use crate::style::default::ProtomapsBasemapDefaultMapStyle;
+use crate::style::default::{BasemapColor, ProtomapsBasemapDefaultMapStyle};
 use crate::style::{ExtrusionStyle, FeatureStyle, FillStyle, ZoomFade};
 
 impl ProtomapsBasemapDefaultMapStyle {
@@ -38,26 +38,24 @@ impl ProtomapsBasemapDefaultMapStyle {
 
     fn facade_tint(walls: &mut ExtrusionStyle, material: &str) {
         let (bucket, tint) = match material {
-            "brick" | "clay" => (0, [1.0, 0.91, 0.86]),
-            "glass" => (1, [0.84, 0.96, 1.0]),
-            "wood" | "timber" => (2, [0.94, 0.87, 0.78]),
-            "stone" | "limestone" => (3, [0.98, 0.96, 0.91]),
+            "brick" | "clay" => (0, BasemapColor::Brick),
+            "glass" => (1, BasemapColor::Glass),
+            "wood" | "timber" => (2, BasemapColor::Timber),
+            "stone" | "limestone" => (3, BasemapColor::Stone),
             _ => return,
         };
         let Some(shape) = Self::ROOF_KEYS.iter().position(|key| *key == walls.key) else {
             return;
         };
         walls.key = Self::MATERIAL_START + Self::MATERIAL_STRIDE * bucket + shape as u8;
-        for (channel, gain) in tint.into_iter().enumerate() {
-            walls.color[channel] *= gain;
-        }
+        walls.color = tint.id();
     }
 
     // Compare opts in via a subpixel ground alpha. The ordinary wall
     // colour, the print styles and the style-file format stay independent.
     pub(super) fn house_roofs(&self) -> bool {
         let f = &self.theme.features;
-        f.building_extrusion && (f.building_fill_color[3] - 0.0015).abs() < 0.00005
+        f.building_extrusion && (f.building_fill_color.value(0.0)[3] - 0.0015).abs() < 0.00005
     }
 
     pub(super) fn district_building(
@@ -121,12 +119,12 @@ impl ProtomapsBasemapDefaultMapStyle {
         // The Immersive camera trails the reference zoom by 0.65.
         Some(FillStyle {
             zoom_fade: ZoomFade::fade_in(11.55, 12.55),
-            ..FillStyle::new(key, color)
+            ..FillStyle::new(key, BasemapColor::Building.id())
         })
     }
 
-    pub fn extrusion_plan(style: &ExtrusionStyle) -> Option<FillStyle> {
-        let fill = Self::diagram_fill(style.color, style.edge_radius)?;
+    pub fn extrusion_plan(style: &ExtrusionStyle, palette: &crate::style::Palette) -> Option<FillStyle> {
+        let fill = Self::diagram_fill(palette.get(style.color).resolved(0.0), style.edge_radius)?;
         Some(Self::scale_plan(fill, style.key == Self::FIGURE_LOW))
     }
 
@@ -159,17 +157,17 @@ impl ProtomapsBasemapDefaultMapStyle {
             return FeatureStyle::Hidden;
         };
         let features = &self.theme.features;
-        if features.building_fill_color[3] <= 0.0 {
+        if features.building_fill_color.value(0.0)[3] <= 0.0 {
             return FeatureStyle::Hidden;
         }
-        let plan = Self::diagram_fill(features.building_fill_color, features.building_edge_radius)
+        let plan = Self::diagram_fill(features.building_fill_color.value(0.0), features.building_edge_radius)
             .map(|fill| Self::scale_plan(fill, building.height_metres.is_none_or(|h| h <= 5.0)));
         if !features.building_extrusion {
             if let Some(fill) = plan {
                 return FeatureStyle::Fill(fill);
             }
             let layers = &self.theme.layers;
-            if layers.commercial != layers.industrial
+            if layers.commercial.as_ref().is_some_and(|tone| tone != &layers.industrial)
                 && matches!(
                     kind_detail,
                     Some(
@@ -184,9 +182,9 @@ impl ProtomapsBasemapDefaultMapStyle {
                     )
                 )
             {
-                return FeatureStyle::Fill(FillStyle::new(41, layers.commercial));
+                return FeatureStyle::Fill(FillStyle::new(41, BasemapColor::Commercial.id()));
             }
-            if layers.civic != layers.industrial
+            if layers.civic.as_ref().is_some_and(|tone| tone != &layers.industrial)
                 && matches!(
                     kind_detail,
                     Some(
@@ -201,21 +199,21 @@ impl ProtomapsBasemapDefaultMapStyle {
                     )
                 )
             {
-                return FeatureStyle::Fill(FillStyle::new(42, layers.civic));
+                return FeatureStyle::Fill(FillStyle::new(42, BasemapColor::Civic.id()));
             }
             // Subtle translucent 2D building footprints (`alpha < 0.55`, used by
             // Atlas / Watercolor / Wash / Ink / Paper) fade in smoothly at street
             // zoom (`14.0..14.6` camera zoom ≈ Mapbox `14.65..15.25`) so city-wide
             // overviews stay pure crisp white + golden commercial blocks while
             // close-in street views reveal architectural footprints like Mapbox Standard.
-            let fade = if features.building_fill_color[3] < 0.7 && self.theme.layers.land[0] > 0.5 {
+            let fade = if features.building_fill_color.value(0.0)[3] < 0.7 && self.theme.layers.land.value(0.0)[0] > 0.5 {
                 ZoomFade::fade_in(14.0, 14.6)
             } else {
                 ZoomFade::NONE
             };
             return FeatureStyle::Fill(FillStyle {
                 zoom_fade: fade,
-                ..FillStyle::new(40, features.building_fill_color)
+                ..FillStyle::new(40, BasemapColor::Building.id())
             });
         }
         let key = if plan.is_some_and(|p| p.key == Self::FIGURE_LOW) {
@@ -224,11 +222,11 @@ impl ProtomapsBasemapDefaultMapStyle {
             40
         };
         FeatureStyle::Extrusion(ExtrusionStyle {
-            height_scale: 8.0 * features.building_height_scale.max(0.0),
+            height_scale: 8.0 * features.building_height_scale.unwrap_or(1.0).max(0.0),
             anchor_zoom: 16,
-            fallback_height: features.building_fallback_height.max(0.0),
+            fallback_height: features.building_fallback_height.unwrap_or(8.0).max(0.0),
             edge_radius: features.building_edge_radius,
-            ..ExtrusionStyle::new(key, features.building_fill_color)
+            ..ExtrusionStyle::new(key, BasemapColor::Building.id())
         })
     }
 }

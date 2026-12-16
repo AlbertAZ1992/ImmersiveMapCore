@@ -3,12 +3,15 @@
 
 //! The camera state's funnel: the ranges, the pan, the bounds and the terrain follow.
 
+mod support;
+
 use map_camera::bounds::CameraBoundsConstraint;
 use map_camera::controller::{CameraPositionError, CameraStateController, SettlePath};
-use map_camera::settings::{BoundsEdgeBehavior, CameraBounds, CameraSettings};
+use map_camera::settings::{BoundsEdgeBehavior, CameraSettings};
 use map_camera::terrain::{TerrainFollow, eye_distance_metres};
 use map_camera::CameraState;
 use map_geo::projection::{latitude_from_normalized_world_y, world_mercator};
+use support::{ELASTIC, bounds, day_camera};
 
 fn at(latitude: f64, longitude: f64, zoom: f64, bearing: f64, pitch: f64, settings: CameraSettings) -> CameraStateController {
     let mut controller = CameraStateController::new(settings);
@@ -18,7 +21,7 @@ fn at(latitude: f64, longitude: f64, zoom: f64, bearing: f64, pitch: f64, settin
 
 #[test]
 fn the_ranges_hold_from_the_first_frame() {
-    let settings = CameraSettings { minimum_zoom: 4.0, maximum_zoom: 12.0, minimum_pitch: 0.2, ..CameraSettings::default() };
+    let settings = CameraSettings { minimum_zoom: 4.0, maximum_zoom: 12.0, minimum_pitch: 0.2, ..day_camera() };
     let controller = CameraStateController::new(settings);
     assert_eq!(controller.camera_state().zoom, 4.0);
     assert_eq!(controller.camera_state().pitch, 0.2);
@@ -36,7 +39,7 @@ fn the_ranges_hold_from_the_first_frame() {
 
 #[test]
 fn the_pitch_reaches_further_at_high_zoom() {
-    let settings = CameraSettings { high_zoom_pitch_extension: 0.2, ..CameraSettings::default() };
+    let settings = CameraSettings { high_zoom_pitch_extension: 0.2, ..day_camera() };
     assert_eq!(settings.maximum_reachable_pitch(14.0), settings.maximum_pitch);
     assert!((settings.maximum_reachable_pitch(15.5) - (settings.maximum_pitch + 0.1)).abs() < 1e-12);
     assert!((settings.maximum_reachable_pitch(18.0) - (settings.maximum_pitch + 0.2)).abs() < 1e-12);
@@ -47,7 +50,7 @@ fn the_pitch_reaches_further_at_high_zoom() {
 
 #[test]
 fn a_position_past_the_mercator_limit_is_refused() {
-    let mut controller = CameraStateController::new(CameraSettings::default());
+    let mut controller = CameraStateController::new(day_camera());
     assert_eq!(controller.set_camera_position(89.0, 0.0, 3.0, 0.0, 0.0), Err(CameraPositionError::LatitudeOutOfRange(89.0)));
     assert_eq!(controller.set_camera_position(f64::NAN, 0.0, 3.0, 0.0, 0.0), Err(CameraPositionError::NotFinite));
     controller.set_lat_lon_degrees(55.75, 37.62).expect("Moscow");
@@ -57,19 +60,19 @@ fn a_position_past_the_mercator_limit_is_refused() {
 
 #[test]
 fn a_drag_moves_the_map_under_the_finger_along_the_bearing() {
-    let mut north_up = at(0.0, 0.0, 10.0, 0.0, 0.0, CameraSettings::default());
+    let mut north_up = at(0.0, 0.0, 10.0, 0.0, 0.0, day_camera());
     let before = north_up.camera_state().center_world_mercator;
     north_up.pan(100.0, 0.0, 1.0, None);
     let after = north_up.camera_state().center_world_mercator;
     assert!(after[0] < before[0], "dragging right brings the west into view");
     assert!((after[1] - before[1]).abs() < 1e-15);
     // Turned a quarter, the same drag moves the centre along the other axis.
-    let mut turned = at(0.0, 0.0, 10.0, std::f64::consts::FRAC_PI_2, 0.0, CameraSettings::default());
+    let mut turned = at(0.0, 0.0, 10.0, std::f64::consts::FRAC_PI_2, 0.0, day_camera());
     turned.pan(100.0, 0.0, 1.0, None);
     let moved = turned.camera_state().center_world_mercator;
     assert!((moved[0] - before[0]).abs() < 1e-12 && (moved[1] - before[1]).abs() > 1e-9);
     // A level deeper the same drag covers half the world.
-    let mut deeper = at(0.0, 0.0, 11.0, 0.0, 0.0, CameraSettings::default());
+    let mut deeper = at(0.0, 0.0, 11.0, 0.0, 0.0, day_camera());
     deeper.pan(100.0, 0.0, 1.0, None);
     let half = deeper.camera_state().center_world_mercator;
     assert!(((before[0] - half[0]) * 2.0 - (before[0] - after[0])).abs() < 1e-15);
@@ -79,23 +82,23 @@ fn a_drag_moves_the_map_under_the_finger_along_the_bearing() {
 fn on_the_globe_a_drag_is_compensated_for_the_latitude() {
     // Below the proximity's activation the sphere shows a point of the map 1 / cos wider than the plane.
     let latitude = 60.0f64;
-    let mut globe = at(latitude, 0.0, 2.0, 0.0, 0.0, CameraSettings::default());
-    let mut plane = at(latitude, 0.0, 2.0, 0.0, 0.0, CameraSettings::default());
+    let mut globe = at(latitude, 0.0, 2.0, 0.0, 0.0, day_camera());
+    let mut plane = at(latitude, 0.0, 2.0, 0.0, 0.0, day_camera());
     let before = globe.camera_state().center_world_mercator;
     globe.pan(0.0, 0.5, 0.0, None);
     plane.pan(0.0, 0.5, 1.0, None);
     let ratio = (globe.camera_state().center_world_mercator[1] - before[1]) / (plane.camera_state().center_world_mercator[1] - before[1]);
     assert!((ratio - 1.0 / latitude.to_radians().cos()).abs() < 1e-9, "the vertical compensation is full at any zoom");
     // Horizontally there is none this far out: near a pole a swipe is a turn about the view axis.
-    let mut sideways_globe = at(latitude, 0.0, 2.0, 0.0, 0.0, CameraSettings::default());
-    let mut sideways_plane = at(latitude, 0.0, 2.0, 0.0, 0.0, CameraSettings::default());
+    let mut sideways_globe = at(latitude, 0.0, 2.0, 0.0, 0.0, day_camera());
+    let mut sideways_plane = at(latitude, 0.0, 2.0, 0.0, 0.0, day_camera());
     sideways_globe.pan(0.5, 0.0, 0.0, None);
     sideways_plane.pan(0.5, 0.0, 1.0, None);
     assert!((sideways_globe.camera_state().center_world_mercator[0] - sideways_plane.camera_state().center_world_mercator[0]).abs() < 1e-15);
 }
 
 fn region(edge_behavior: BoundsEdgeBehavior) -> CameraSettings {
-    CameraSettings { bounds: Some(CameraBounds { edge_behavior, ..CameraBounds::new([40.0, 10.0], [50.0, 20.0]) }), ..CameraSettings::default() }
+    CameraSettings { bounds: Some(bounds([40.0, 10.0], [50.0, 20.0], edge_behavior)), ..day_camera() }
 }
 
 #[test]
@@ -116,7 +119,7 @@ fn a_hard_edge_holds_the_centre_once_the_area_has_closed_in() {
 
 #[test]
 fn an_elastic_edge_stretches_and_pulls_back() {
-    let settings = region(BoundsEdgeBehavior::DEFAULT_ELASTIC);
+    let settings = region(ELASTIC);
     let mut controller = at(45.0, 19.9, 8.0, 0.0, 0.0, settings);
     for _ in 0..200 {
         controller.pan(-40.0, 0.0, 1.0, None);
@@ -145,7 +148,7 @@ fn slope_heights(origin: [f64; 2], slope: f64, base: f64) -> impl Fn([f64; 2]) -
 
 #[test]
 fn over_flat_ground_the_terrain_changes_nothing() {
-    let settings = CameraSettings::default();
+    let settings = day_camera();
     let mut plain = at(46.0, 7.7, 13.0, 0.4, 1.0, settings);
     let mut over = at(46.0, 7.7, 13.0, 0.4, 1.0, settings);
     let level = |_: [f64; 2]| Some(1500.0);
@@ -162,7 +165,7 @@ fn over_flat_ground_the_terrain_changes_nothing() {
 
 #[test]
 fn a_drag_up_a_slope_keeps_the_eyes_altitude_and_deepens_the_zoom() {
-    let settings = CameraSettings::default();
+    let settings = day_camera();
     let mut controller = at(46.0, 7.7, 13.0, 0.0, 1.0, settings);
     let origin = controller.camera_state().center_world_mercator;
     let rising = slope_heights(origin, 0.2, 1000.0);
@@ -195,7 +198,7 @@ fn a_drag_up_a_slope_keeps_the_eyes_altitude_and_deepens_the_zoom() {
 
 #[test]
 fn unknown_terrain_moves_the_camera_the_plain_way() {
-    let settings = CameraSettings::default();
+    let settings = day_camera();
     let mut plain = at(46.0, 7.7, 13.0, 0.3, 0.9, settings);
     let mut over = at(46.0, 7.7, 13.0, 0.3, 0.9, settings);
     let unknown = |_: [f64; 2]| None;
@@ -216,7 +219,7 @@ fn unknown_terrain_moves_the_camera_the_plain_way() {
 
 #[test]
 fn the_zoom_stops_at_the_clearance_over_a_ridge() {
-    let settings = CameraSettings::default();
+    let settings = day_camera();
     let mut controller = at(46.0, 7.7, 12.0, 0.0, 1.2, settings);
     let center = controller.camera_state().center_world_mercator;
     // A wall behind the camera: the ground under the eye stands 4 km over the point looked at.

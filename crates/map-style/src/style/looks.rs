@@ -9,8 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::style::LabelTextStyle;
-use crate::support::ZoomCurve;
-use crate::{Float3, Float4};
+use crate::support::{RgbCurve, RgbaCurve, ZoomCurve};
 
 /// The colours of what no tile paints, stated by the style like every other
 /// colour of the map: the map's ground where no tile has arrived yet (the
@@ -18,13 +17,14 @@ use crate::{Float3, Float4};
 /// polar caps past the last Mercator tile row, the north continuing the
 /// open ocean and the south the ice sheet. The built-in style takes all
 /// three from its theme, so a recolour of the land, the water and the ice
-/// carries to them by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// carries to them by itself. Each is a curve of the camera zoom, read by
+/// the frame at the zoom it reads the palette at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseColors {
-    pub map: Float4,
-    pub north_cap: Float4,
-    pub south_cap: Float4,
+    pub map: RgbaCurve,
+    pub north_cap: RgbaCurve,
+    pub south_cap: RgbaCurve,
 }
 
 /// How the ground's slopes are shaded where the relief stands, stated by
@@ -36,22 +36,22 @@ pub struct BaseColors {
 /// the relief's grid. Drawn at frame time, never baked into the prepared
 /// tiles, so a change needs no re-parse.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct Hillshade {
     /// How strongly the slopes are shaded: 0 draws none, 1 takes a slope
     /// that faces the light square on, or turns away from it entirely, all
-    /// the way to its colour. 0.76 by default.
-    pub intensity: f32,
+    /// the way to its colour. 0.76 in the day's file.
+    pub intensity: ZoomCurve,
     /// The colour a slope turned away from the light is drawn toward, RGBA
-    /// in 0...1. The alpha caps how far, 0.34 by default.
-    pub shadow_color: Float4,
+    /// in 0...1. The alpha caps how far, 0.34 in the day's file.
+    pub shadow_color: RgbaCurve,
     /// The colour a slope turned toward the light is drawn toward, RGBA in
-    /// 0...1. The alpha caps how far, 0.18 by default: the light side of a
+    /// 0...1. The alpha caps how far, 0.18 in the day's file: the light side of a
     /// mountain keeps the map's colour, the shade side carries the form.
-    pub highlight_color: Float4,
+    pub highlight_color: RgbaCurve,
     /// Where the shading starts to fade, in metres from the eye, by the
     /// camera zoom (read at the zoom the relief stands by): 60 km at zoom
-    /// 10, 4 km at 14 and 250 m at 18 by default, halving with every zoom
+    /// 10, 4 km at 14 and 250 m at 18 in the day's file, halving with every zoom
     /// between the stops as the map's scale does (the curve runs
     /// geometrically), which keeps the fade at about the same place on
     /// screen. The shading is for the ground near the camera. Far off, a
@@ -62,29 +62,23 @@ pub struct Hillshade {
     /// every screen and at every pitch.
     pub fade_start_meters: ZoomCurve,
     /// Where the shading has faded out, in the same metres by the zoom:
-    /// twice the start by default (120 km at zoom 10 to 500 m at 18). Past
+    /// twice the start in the day's file (120 km at zoom 10 to 500 m at 18). Past
     /// it no slope is shaded, and the ground there costs nothing for it.
     /// Raise both to shade further out, lower them if the far ground still
     /// shimmers.
     pub fade_end_meters: ZoomCurve,
 }
 
-impl Default for Hillshade {
-    fn default() -> Self {
-        Hillshade {
-            intensity: 0.76,
-            shadow_color: [0.05, 0.07, 0.15, 0.34],
-            highlight_color: [1.0, 0.98, 0.92, 0.18],
-            fade_start_meters: ZoomCurve::new([(10.0, 60_000.0), (14.0, 4000.0), (18.0, 250.0)]),
-            fade_end_meters: ZoomCurve::new([(10.0, 120_000.0), (14.0, 8000.0), (18.0, 500.0)]),
-        }
-    }
-}
-
 impl Hillshade {
-    /// No shading.
+    /// No shading: what a style without a relief of its own states.
     pub fn none() -> Self {
-        Hillshade { intensity: 0.0, ..Hillshade::default() }
+        Hillshade {
+            intensity: ZoomCurve::constant(0.0),
+            shadow_color: RgbaCurve::constant([0.0; 4]),
+            highlight_color: RgbaCurve::constant([0.0; 4]),
+            fade_start_meters: ZoomCurve::constant(0.0),
+            fade_end_meters: ZoomCurve::constant(0.0),
+        }
     }
 }
 
@@ -99,43 +93,37 @@ impl Hillshade {
 /// at every zoom, a valley kilometres wide as dark from afar as from near.
 /// Drawn at frame time, never baked into the prepared tiles, so a change
 /// needs no re-parse, only the terrain tiles computed again.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TerrainOcclusion {
-    /// Whether the ground is darkened. True by default.
+    /// Whether the ground is darkened.
     pub is_enabled: bool,
     /// How dark a point the terrain hides the sky from entirely is drawn, 0
-    /// to 1: 0 draws nothing, 1 draws it black. 0.6 by default: a deep
+    /// to 1: 0 draws nothing, 1 draws it black. 0.6 in the day's file: a deep
     /// valley reads clearly darker, the colours of the map still show.
-    pub strength: f32,
+    pub strength: ZoomCurve,
     /// How far out the terrain is looked at for what hides the sky, in
-    /// metres on the ground. 3000 by default: a valley between ridges a few
+    /// metres on the ground. 3000 in the day's file: a valley between ridges a few
     /// kilometres apart is read whole, a hill reads against its own
     /// surroundings. Farther reads wider valleys at more computing per
     /// tile, nearer only the folds.
     pub radius_meters: f32,
-    /// How many directions the sky is looked at in, 4 to 32. 8 by default.
+    /// How many directions the sky is looked at in, 4 to 32.
     /// More directions smooth the result, at a cost in computing that grows
     /// with them.
     pub directions: i32,
     /// How many points a side the occlusion is computed for over a terrain
-    /// tile, 16 to 1024. 128 by default: with the terrain tiles of 512
+    /// tile, 16 to 1024. 128 in the day's file: with the terrain tiles of 512
     /// texels, one point for every four texels, finer than the relief's
     /// grid. Raise it for sharper folds at four times the computing with
     /// each doubling.
     pub resolution: i32,
 }
 
-impl Default for TerrainOcclusion {
-    fn default() -> Self {
-        TerrainOcclusion { is_enabled: true, strength: 0.6, radius_meters: 3000.0, directions: 8, resolution: 128 }
-    }
-}
-
 impl TerrainOcclusion {
-    /// No darkening.
+    /// No darkening: nothing is computed and nothing is drawn.
     pub fn none() -> Self {
-        TerrainOcclusion { is_enabled: false, ..TerrainOcclusion::default() }
+        TerrainOcclusion { is_enabled: false, strength: ZoomCurve::constant(0.0), radius_meters: 0.0, directions: 4, resolution: 16 }
     }
 }
 
@@ -146,33 +134,15 @@ impl TerrainOcclusion {
 /// its underside to `crown_color` at its top, the trunk is `trunk_color`,
 /// each tree a shade lighter or darker than the next. Drawn at frame time,
 /// never baked into the prepared tiles, so a change needs no re-parse. RGB
-/// in 0...1.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+/// in 0...1, each a curve of the camera zoom.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TreePalette {
     /// The crown's top, in the light.
-    pub crown_color: Float3,
+    pub crown_color: RgbCurve,
     /// The crown's underside, in its own shade.
-    pub crown_shade_color: Float3,
-    pub trunk_color: Float3,
-}
-
-impl TreePalette {
-    /// The day's trees: a crown a touch deeper than the map's wood, so a
-    /// tree reads on it, lightening to the wood's own tone at the top.
-    pub const DAY: TreePalette =
-        TreePalette { crown_color: [0.64, 0.82, 0.46], crown_shade_color: [0.40, 0.63, 0.36], trunk_color: [0.48, 0.36, 0.25] };
-
-    /// The night's trees, for the night palette: the crown a dim green over
-    /// the night's wood, the trunk nearly lost in the dark.
-    pub const NIGHT: TreePalette =
-        TreePalette { crown_color: [0.17, 0.30, 0.22], crown_shade_color: [0.08, 0.16, 0.13], trunk_color: [0.14, 0.12, 0.11] };
-}
-
-impl Default for TreePalette {
-    fn default() -> Self {
-        TreePalette::DAY
-    }
+    pub crown_shade_color: RgbCurve,
+    pub trunk_color: RgbCurve,
 }
 
 /// How opaque the map's names and its POIs are, by the zoom: a factor over
@@ -184,23 +154,21 @@ impl Default for TreePalette {
 /// gesture plays the change. Drawn at frame time, never baked into the
 /// prepared tiles: a change needs no re-parse.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct LabelOpacity {
     /// Every name but the POIs': the places, the countries and the regions,
-    /// the waters and the streets. 1 at every zoom by default.
+    /// the waters and the streets.
     pub names: ZoomCurve,
-    /// The POIs, their icon plates and their names alike. 1 at every zoom
-    /// by default.
+    /// The POIs, their icon plates and their names alike.
     pub pois: ZoomCurve,
 }
 
-impl Default for LabelOpacity {
-    fn default() -> Self {
+impl LabelOpacity {
+    /// Every label at its own opacity, at every zoom.
+    pub fn solid() -> Self {
         LabelOpacity { names: ZoomCurve::constant(1.0), pois: ZoomCurve::constant(1.0) }
     }
-}
 
-impl LabelOpacity {
     /// The two factors at a zoom, each held to 0...1.
     pub fn frame(&self, zoom: f64) -> LabelOpacityFrame {
         LabelOpacityFrame {

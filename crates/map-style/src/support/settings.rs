@@ -132,12 +132,6 @@ impl LabelLanguage {
     }
 }
 
-impl Default for LabelLanguage {
-    fn default() -> Self {
-        Self::english()
-    }
-}
-
 impl Serialize for LabelLanguage {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.code)
@@ -154,7 +148,7 @@ impl<'de> Deserialize<'de> for LabelLanguage {
 /// What a label shows when the feature has no name in the map's language.
 ///
 /// Stand-in for `ImmersiveMapSettings.LabelFallbackPolicy`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LabelFallbackPolicy {
     /// The English name, then the local name. When the map's language is
@@ -165,7 +159,6 @@ pub enum LabelFallbackPolicy {
     /// When the map's language is written in Cyrillic, Greek, Armenian or
     /// Georgian, a local name in that alphabet comes before the English
     /// one ("Охотный Ряд", not "Okhotny Ryad", on a Russian map).
-    #[default]
     International,
     /// The local name as the place spells it, then the English name.
     LocalFirst,

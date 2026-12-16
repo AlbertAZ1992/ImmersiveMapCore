@@ -6,8 +6,8 @@ use std::sync::Arc;
 use crate::schema::default::ProtomapsBasemapSchema;
 use crate::schema::{Feature, FeatureFacts, TileSchema};
 use crate::style::{
-    BaseColors, FeatureStyle, FeatureStyleContext, FillStyle, Hillshade, LabelOpacity, TerrainOcclusion, TreePalette,
-    VectorTileStyle, WaterNameKind,
+    BaseColors, ColorId, FeatureStyle, FeatureStyleContext, FillStyle, Hillshade, LabelOpacity, Palette,
+    TerrainOcclusion, TreePalette, VectorTileStyle, WaterNameKind,
 };
 use crate::support::Tile;
 
@@ -21,25 +21,48 @@ pub trait MapStyle: Send + Sync {
     fn vector_tile_style(&self) -> Arc<dyn VectorTileStyle>;
 }
 
-/// A map style of any kind, compared by its configuration fingerprint.
+/// A map style of any kind, compared by its configuration fingerprint and
+/// its palette.
 #[derive(Clone)]
 pub struct AnyMapStyle {
+    /// The style's fingerprint with what of its palette the prepared tiles
+    /// depend on (`Palette::layout_fingerprint`): two styles of one
+    /// fingerprint draw from the same tiles, whatever their colours.
     configuration_fingerprint: u64,
+    /// The colours the style draws in, which the frame reads: two styles of
+    /// one fingerprint and another palette are the same map recoloured.
+    palette: Palette,
     schema: Arc<dyn TileSchema>,
     vector_tile_style: Arc<dyn VectorTileStyle>,
 }
 
 impl AnyMapStyle {
     pub fn new<S: MapStyle + ?Sized>(map_style: &S) -> Self {
+        let vector_tile_style = map_style.vector_tile_style();
+        let palette = vector_tile_style.palette();
         AnyMapStyle {
-            configuration_fingerprint: map_style.configuration_fingerprint(),
+            configuration_fingerprint: map_style.configuration_fingerprint()
+                ^ ((palette.layout_fingerprint() as u64) << 16),
+            palette,
             schema: map_style.schema(),
-            vector_tile_style: map_style.vector_tile_style(),
+            vector_tile_style,
         }
     }
 
     pub fn configuration_fingerprint(&self) -> u64 {
         self.configuration_fingerprint
+    }
+
+    /// The colours the style draws its fills, lines and buildings in.
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    /// Whether the two draw from the same prepared tiles, so that one can
+    /// replace the other on an open map by what the frame reads alone (the
+    /// palette and the looks read per frame).
+    pub fn prepares_tiles_alike(&self, other: &AnyMapStyle) -> bool {
+        self.configuration_fingerprint == other.configuration_fingerprint
     }
 
     pub fn schema(&self) -> &Arc<dyn TileSchema> {
@@ -60,7 +83,7 @@ impl AnyMapStyle {
 
 impl PartialEq for AnyMapStyle {
     fn eq(&self, other: &Self) -> bool {
-        self.configuration_fingerprint == other.configuration_fingerprint
+        self.configuration_fingerprint == other.configuration_fingerprint && self.palette == other.palette
     }
 }
 
@@ -116,7 +139,7 @@ impl MapStyle for VectorTileMapStyle {
 }
 
 /// Everything the runtime derives from the configured map style: the
-/// schema reading, the style itself and the base colors. The tile source
+/// schema reading, the style itself, its palette and the base colors. The tile source
 /// contributes nothing here: it is only a URL the loader fetches bytes
 /// from.
 ///
@@ -149,6 +172,10 @@ pub struct MapStyleRuntime {
     /// How opaque the names and the POIs are by the zoom, as the style
     /// states it.
     pub label_opacity: LabelOpacity,
+    /// The style's colours as the parser reads them: which are opaque,
+    /// what the prepared tiles' passes are chosen by. The frame reads the colours themselves from the style's palette,
+    /// so a recolour needs no runtime of its own.
+    pub palette: Palette,
     /// The style's identity, the namespace its label identities are minted
     /// in.
     pub style_id: String,
@@ -175,15 +202,22 @@ impl MapStyleRuntime {
             terrain_occlusion: style.terrain_occlusion(),
             tree_palette: style.tree_palette(),
             label_opacity: style.label_opacity(),
+            palette: style.palette(),
             schema,
             style,
         }
     }
 
     /// The style's part of the prepared-tile cache identity: the reading's
-    /// and the style's own fingerprints.
+    /// and the style's own fingerprints, and what of the palette the tiles
+    /// are drawn by (`Palette::layout_fingerprint`), never its colours.
     pub fn prepared_tile_style_revision(&self) -> u32 {
-        self.schema.cache_fingerprint().wrapping_mul(31).wrapping_add(self.style.cache_fingerprint())
+        self.schema
+            .cache_fingerprint()
+            .wrapping_mul(31)
+            .wrapping_add(self.style.cache_fingerprint())
+            .wrapping_mul(31)
+            .wrapping_add(self.palette.layout_fingerprint())
     }
 
     /// What a feature is, as the schema reading says.
@@ -208,6 +242,6 @@ impl MapStyleRuntime {
     /// ask for the debug borders: the engine's, in a debug red, whatever the
     /// style.
     pub fn debug_border_style(&self) -> FillStyle {
-        FillStyle::new(0, [1.0, 0.0, 0.0, 1.0])
+        FillStyle::new(0, ColorId::DEBUG_BORDER)
     }
 }

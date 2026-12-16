@@ -13,16 +13,25 @@ use std::sync::Mutex;
 
 use pmtiles::Compression;
 use pmtiles::archive::{ArchiveContents, ArchiveDirectories, Located};
+use tile_loading::retry::{DownloadFailure, FailureReason};
 
 /// The bytes read with the header, which nearly always hold the root directory too.
 const HEAD_BYTES: u64 = 16_384;
 /// How many times a tile walks into a leaf before the archive is taken as corrupt.
 const MAXIMUM_LEAF_FETCHES: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ArchiveError {
     /// The bytes could not be read: the network, or the file. Worth another try later.
     Unreachable(String),
+    /// A server answered, with a status that is no success. Whether and when
+    /// another try is worth it is the status's to say (`failure_reason`).
+    Refused {
+        status: u16,
+        /// The answer's `Retry-After`, in seconds.
+        retry_after: Option<f64>,
+        what: String,
+    },
     /// The archive or a tile in it is not what it should be. Not worth another try.
     Unreadable(String),
 }
@@ -31,12 +40,42 @@ impl std::fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ArchiveError::Unreachable(why) => write!(f, "unreachable: {why}"),
+            ArchiveError::Refused { what, .. } => write!(f, "refused: {what}"),
             ArchiveError::Unreadable(why) => write!(f, "unreadable: {why}"),
         }
     }
 }
 
 impl std::error::Error for ArchiveError {}
+
+impl ArchiveError {
+    /// The error as the retry rules read it (`tile_loading::retry`). A 404
+    /// or a 410 here is the archive's own, never a tile's, which is no
+    /// error (`TileAddresses::tile`): the archive is not at its URL, and is
+    /// asked for again as a server in trouble is.
+    pub fn failure_reason(&self) -> FailureReason {
+        match self {
+            ArchiveError::Unreachable(_) => FailureReason::Download(DownloadFailure::Network),
+            ArchiveError::Refused { status: 404 | 410, .. } => FailureReason::Download(DownloadFailure::ArchiveUnavailable),
+            ArchiveError::Refused { status, retry_after, .. } => FailureReason::Download(DownloadFailure::of_status(*status, *retry_after)),
+            ArchiveError::Unreadable(_) => FailureReason::ParseFailed,
+        }
+    }
+
+    /// A request that failed: a status the server answered, or a request
+    /// that never got an answer.
+    pub(super) fn of_request(url: &str, error: ureq::Error) -> ArchiveError {
+        match error {
+            ureq::Error::StatusCode(status) => ArchiveError::Refused { status, retry_after: None, what: format!("{url} answered {status}") },
+            error => ArchiveError::Unreachable(error.to_string()),
+        }
+    }
+}
+
+/// An answer's `Retry-After` in seconds, when it is a number of them.
+pub(super) fn retry_after(headers: &ureq::http::HeaderMap) -> Option<f64> {
+    headers.get("Retry-After")?.to_str().ok()?.trim().parse::<f64>().ok().filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+}
 
 /// Where an archive's bytes come from.
 pub trait ByteRanges: Send + Sync {
@@ -72,7 +111,7 @@ impl HttpRanges {
 impl ByteRanges for HttpRanges {
     fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>, ArchiveError> {
         let range = format!("bytes={}-{}", offset, offset + length.max(1) - 1);
-        let mut response = self.agent.get(&self.url).header("Range", &range).call().map_err(|error| ArchiveError::Unreachable(error.to_string()))?;
+        let mut response = self.agent.get(&self.url).header("Range", &range).call().map_err(|error| ArchiveError::of_request(&self.url, error))?;
         let etag = response.headers().get("ETag").and_then(|value| value.to_str().ok()).map(|value| value.trim_start_matches("W/").to_owned());
         {
             let mut known = self.etag.lock().expect("not poisoned");

@@ -50,12 +50,12 @@ impl<'s> GroundFeatureReader<'s> {
         let ocean = Polygon { exterior: polygon.exterior.clone(), interiors: vec![] };
         let Some(parsed_ocean) = parse_one(&ocean) else { return false };
         result.polygon_by_style.entry(fill.key).or_default().push(parsed_ocean);
-        result.styles.insert(fill.key, BakedStyle::from_fill(fill));
+        result.styles.insert(fill.key, BakedStyle::from_fill(fill, &self.style.palette));
         let FeatureStyle::Fill(land) = self.style.background_style(to_style_tile(tile)) else { return true };
         if land.key == 0 {
             return true;
         }
-        result.styles.insert(land.key, BakedStyle::from_fill(&land));
+        result.styles.insert(land.key, BakedStyle::from_fill(&land, &self.style.palette));
         for ring in &polygon.interiors {
             if let Some(parsed) = parse_one(&Polygon { exterior: ring.clone(), interiors: vec![] }) {
                 result.polygon_by_style.entry(land.key).or_default().push(parsed);
@@ -81,7 +81,7 @@ impl<'s> GroundFeatureReader<'s> {
         let e = TILE_EXTENT;
         let quad = ParsedPolygon::new(vec![V2::new(0.0, 0.0), V2::new(e, 0.0), V2::new(e, e), V2::new(0.0, e)], vec![0, 1, 2, 0, 2, 3]);
         result.polygon_by_style.entry(style.key).or_default().insert(0, quad);
-        result.styles.insert(style.key, BakedStyle::from_fill(&style));
+        result.styles.insert(style.key, BakedStyle::from_fill(&style, &self.style.palette));
     }
 
     fn append_border(&self, width: f32, result: &mut ReadingStageResult) {
@@ -96,6 +96,6 @@ impl<'s> GroundFeatureReader<'s> {
         ];
         let polygons = rects.iter().map(|r| ParsedPolygon::new(r.to_vec(), vec![0, 1, 2, 1, 3, 2])).collect();
         result.polygon_by_style.insert(style.key, polygons);
-        result.styles.insert(style.key, BakedStyle::from_fill(&style));
+        result.styles.insert(style.key, BakedStyle::from_fill(&style, &self.style.palette));
     }
 }

@@ -648,6 +648,7 @@ name = "map-camera"
 version = "0.1.0"
 dependencies = [
  "map-geo",
+ "serde_json",
 ]
 
 [[package]]
@@ -658,6 +659,7 @@ dependencies = [
  "map-camera",
  "map-geo",
  "map-visibility",
+ "serde_json",
 ]
 
 [[package]]
@@ -677,12 +679,17 @@ dependencies = [
  "map-geo",
  "map-shaders",
  "map-style",
+ "map-style-file",
  "map-visibility",
  "mvt",
  "naga",
  "pmtiles",
  "pollster",
+ "serde",
+ "serde_json",
+ "system-glyphs",
  "text-layout",
+ "tile-loading",
  "tile-parse",
  "ureq",
  "wgpu",
@@ -699,6 +706,7 @@ dependencies = [
 name = "map-style"
 version = "0.1.0"
 dependencies = [
+ "map-geo",
  "mvt",
  "serde",
  "serde_json",
@@ -1394,6 +1402,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-glyphs"
+version = "0.1.0"
+dependencies = [
+ "map-style",
+ "text-layout",
+ "unicode-bidi",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1436,6 +1454,10 @@ name = "tile-flattening"
 version = "0.1.0"
 
 [[package]]
+name = "tile-loading"
+version = "0.1.0"
+
+[[package]]
 name = "tile-parse"
 version = "0.1.0"
 dependencies = [
@@ -1473,10 +1495,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unicode-bidi"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unicode-width"

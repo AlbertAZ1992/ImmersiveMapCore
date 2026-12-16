@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use map_frame::planner::Slot;
 use map_frame::road_labels::{GLYPH_FLOATS, RoadLabelGeometry, RoadLabelPlacement};
-use map_style::style::{LabelFontWeight, LabelTextStyle};
+use map_style::style::{ColorId, LabelFontWeight, LabelTextStyle};
 
 use super::cache::LabelSource;
 use super::tile_labels::TileLabels;
@@ -32,8 +32,8 @@ use super::working_set::{LabelBlockMove, LabelWorkingSetChange};
 pub fn fallback_style() -> LabelTextStyle {
     LabelTextStyle {
         key: 0,
-        fill_color: [0.54, 0.54, 0.52],
-        stroke_color: [0.54, 0.54, 0.52],
+        fill_color: ColorId::TRANSPARENT,
+        stroke_color: ColorId::TRANSPARENT,
         halo_em: 0.0,
         size_points: 18.0,
         weight: LabelFontWeight::Thin,
@@ -43,8 +43,6 @@ pub fn fallback_style() -> LabelTextStyle {
         opacity: 1.0,
         halo_softness: 0.0,
         is_point_of_interest: false,
-        sphere_fill_color: None,
-        sphere_stroke_color: None,
     }
 }
 

@@ -10,8 +10,10 @@
 
 const kTileRasterExtent: f32 = 4096.0;
 
-// The frame's uniforms (the tile pipelines' group 0): only the fade's zoom is read.
+// The frame's uniforms (the tile pipelines' group 0): the fade's zoom and
+// the frame's palette (`kTilePaletteBinding`), the colour every style names.
 @group(0) @binding(1) var<uniform> overviewFade: OverviewFade;
+@group(0) @binding(9) var<storage, read> palette: array<vec4f>;
 // The tile's ground style tables (the tile pipelines' styles bind group).
 @group(1) @binding(0) var<storage, read> styles: array<Style>;
 @group(1) @binding(1) var<storage, read> styleZoomFades: array<vec2f>;
@@ -34,7 +36,7 @@ fn tileRasterBakeVertex(in: TileRasterBakeIn) -> TileRasterBakeOut {
     // y up, which is the texture's first row at the north edge.
     let clip = in.position / kTileRasterExtent * 2.0 - 1.0;
     out.position = vec4f(clip, 0.0, 1.0);
-    var color = styles[in.styleIndex].color;
+    var color = palette[styles[in.styleIndex].paletteIndex];
     color.a *= tileStyleFade(styleZoomFades[in.styleIndex], overviewFade.cameraZoom);
     out.color = color;
     out.tileUV = in.position / kTileRasterExtent;

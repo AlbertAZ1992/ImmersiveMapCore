@@ -7,13 +7,22 @@
 // the point-width ramps. A port of the Swift engine's TileShading.h. One
 // copy, so the two surfaces cannot drift apart in how a style is drawn.
 
-/// The Swift `TilePolygonStyle`: one colour per style.
+/// The Swift `TilePolygonStyle`, 8 bytes: the colour's place in the frame's
+/// palette and the flags the tile's passes were chosen by. The colour itself
+/// is the palette's (`palette[style.paletteIndex]`), resolved on the CPU for
+/// the frame at the camera's zoom, so the GPU decides nothing of a colour. Every module that draws a tile declares the palette, an
+/// `array<vec4f>` in its frame group: binding 9 of the tile frame
+/// (`kTilePaletteBinding`), binding 7 of the standing frame.
 struct Style {
-    color: vec4f,
+    paletteIndex: u32,
+    flags: u32,
 }
 
-/// The Swift `TileLineStyle`, 68 bytes, indexed per style alongside `Style`.
-/// Every member is a scalar so the array stride is 68 as on the CPU side.
+/// The palette's binding in the tile pipelines' frame group (group 0).
+const kTilePaletteBinding: u32 = 9u;
+
+/// The Swift `TileLineStyle`, 48 bytes, indexed per style alongside `Style`.
+/// Every member is a scalar so the array stride is 48 as on the CPU side.
 struct LineStyle {
     widthPoints: f32,
     dashLengthPoints: f32,
@@ -32,14 +41,6 @@ struct LineStyle {
     rampStartZoom: f32,
     rampEndZoom: f32,
     rampStartAlpha: f32,
-    // The share of the colour's alpha the stroke keeps on the globe, and the
-    // colour it wears there.
-    sphereAlpha: f32,
-    sphereColorR: f32,
-    sphereColorG: f32,
-    sphereColorB: f32,
-    // The camera zoom the stroke keeps its sphere look up to (0: none).
-    sphereLookUntilZoom: f32,
 }
 
 /// Per frame: what every tile draw reads besides its own tables.
@@ -60,19 +61,6 @@ struct OverviewFade {
 }
 
 const kTileDeferredRibbonFeatherPx: f32 = 1.0;
-
-fn tileLineSwitchesLookByZoom(s: LineStyle) -> bool {
-    return s.sphereLookUntilZoom > 0.0;
-}
-
-/// A stroke's colour and alpha at the camera zoom: its globe look below its
-/// switch zoom, its own from it.
-fn tileLineZoomLook(s: LineStyle, own: vec4f, cameraZoom: f32) -> vec4f {
-    if (tileLineSwitchesLookByZoom(s) && cameraZoom < s.sphereLookUntilZoom) {
-        return vec4f(s.sphereColorR, s.sphereColorG, s.sphereColorB, own.a * s.sphereAlpha);
-    }
-    return own;
-}
 
 fn tilePointWidthRampProgress(s: LineStyle, cameraZoom: f32) -> f32 {
     if (s.rampEndZoom <= s.rampStartZoom) {
@@ -210,11 +198,12 @@ fn tileLineFragmentCoverage(s: LineStyle, lineDistance: f32, lineParameterRaw: f
                             select(0.0, 1.0, s.dashInTileUnits > 0.0), f.pixelsPerPoint, dashUnitsPerPoint, deferredEdgePx);
 }
 
-/// A lines-class fragment resolves its whole style from its index: the colour
-/// with its look, fade and ramp alpha, times the analytic coverage.
-fn tileLineFragmentColor(style: Style, zoomFade: vec2f, s: LineStyle, lineDistance: f32, lineParameterRaw: f32,
+/// A lines-class fragment resolves its whole style from its index: the
+/// palette's colour for the frame (`color`), its fade and ramp alpha, times
+/// the analytic coverage.
+fn tileLineFragmentColor(paletteColor: vec4f, zoomFade: vec2f, s: LineStyle, lineDistance: f32, lineParameterRaw: f32,
                          f: OverviewFade, dashUnitsPerPoint: f32, deferredEdgePx: f32) -> vec4f {
-    var color = tileLineZoomLook(s, style.color, f.cameraZoom);
+    var color = paletteColor;
     color.a *= tileStyleFade(zoomFade, f.cameraZoom);
     color.a *= tilePointWidthRampAlpha(s, f.cameraZoom);
     color.a *= tileLineFragmentCoverage(s, lineDistance, lineParameterRaw, f, dashUnitsPerPoint, deferredEdgePx);

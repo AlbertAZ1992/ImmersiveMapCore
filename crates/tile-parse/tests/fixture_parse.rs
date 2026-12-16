@@ -39,7 +39,7 @@ fn central_moscow_parses_into_every_kind_of_geometry() {
         eprintln!("fixtures/tiles is missing: run scripts/fetch-fixtures to exercise the whole-tile parse");
         return;
     };
-    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::default()));
+    let style = MapStyleRuntime::new(&AnyMapStyle::new(&ProtomapsBasemapMapStyle::new(day_theme())));
     let decisions = TileLabelDecisions::new(style.style.as_ref(), GlyphCoverage::legacy_atlas_for_tests(), &LabelLanguage::english(), LabelFallbackPolicy::International);
     let parser = TileMvtParser::new(style, decisions, TileParseOptions::basic(true, 13));
     let prepared = parser.parse(tile, &bytes).expect("the fixture decodes");
@@ -81,4 +81,10 @@ fn central_moscow_parses_into_every_kind_of_geometry() {
     assert!(anchored > 0);
     let json = serde_json::to_string(meta).expect("the metadata serializes");
     assert!(json.contains("\"placementInputs\"") && json.contains("\"glyphRunStyles\""));
+}
+
+/// The theme of the day the engines ship, a style file (`map_style_file::presets`).
+fn day_theme() -> map_style::style::default::ProtomapsBasemapTheme {
+    let settings: serde_json::Value = serde_json::from_str(include_str!("../../map-style-file/presets/day.json")).expect("the day's settings");
+    serde_json::from_value(settings["mapStyle"]["theme"].clone()).expect("the day's theme")
 }
