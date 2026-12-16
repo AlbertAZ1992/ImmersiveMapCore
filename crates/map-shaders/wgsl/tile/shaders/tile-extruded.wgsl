@@ -275,7 +275,8 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     let reflectance = pow(1.0 - saturate(dot(f.view, f.normal)), 2.0);
     let floorSeed = facadeRandom(vec2f(0.0, tile.y), f.seed);
     let variation = facadeRandom(tile, f.seed);
-    let roof = smoothstep(0.36, 0.93, f.normal.z);
+    // A steep lower roof plane must not inherit the storey's illuminated windows.
+    let roof = smoothstep(0.22, 0.48, f.normal.z);
     let detail = smoothstep(3.0, 8.0, top);
     let glassRatio = mix(0.33, 0.9, tall) * mix(0.54, 1.0, tower);
     if (night || dusk) {
@@ -334,30 +335,56 @@ fn facadeFinish(f: FacadeSample, base: vec3f) -> vec3f {
     return mix(surface, roofColor, roof);
 }
 
+// Project seams along the fall line, courses along the ridge. Work in the
+// building's local frame so neither camera motion nor a tile reload moves them.
+fn pitchedFinish(f: FacadeSample) -> f32 {
+    let run = length(f.normal.xy);
+    let fall = f.normal.xy / max(run, 0.001);
+    let ridge = vec3f(-fall.y, fall.x, 0.0);
+    let slope = vec3f(fall * f.normal.z, -run);
+    let metal = f.seed < 0.61;
+    let axis = select(slope, ridge, metal);
+    let spacing = select(0.46, 0.77, metal);
+    let coverage = dot(abs(axis), f.pixel) / spacing;
+    if (coverage >= 0.44) { return 1.0; }
+    let phase = fract(dot(f.local, axis) / spacing + f.seed);
+    let aa = max(0.015, 0.5 * coverage);
+    let edge = facadeBand(phase, 0.41, 0.052, aa);
+    let shadow = facadeBand(phase, 0.55, 0.074, aa);
+    let detail = 1.0 - smoothstep(0.09, 0.44, coverage);
+    let contrast = select(0.46, 1.0, f.mode < 1.5);
+    return 1.0 + detail * contrast * (0.055 * edge - 0.085 * shadow);
+}
+
 // A shared roof and plinth treatment. The seed belongs to an OSM feature,
 // so adjoining pieces of a footprint keep the same finish across tile edges.
-fn blockFinish(in: ExtrudedVertexOut, normal: vec3f, base: vec3f, pixel: vec3f) -> vec3f {
-    let height = in.facade.x;
+fn blockFinish(f: FacadeSample, base: vec3f) -> vec3f {
+    let height = f.top;
     if (height <= 0.0) { return base; }
-    let seed = in.facade.y;
-    let roof = smoothstep(0.38, 0.92, normal.z);
+    let seed = f.seed;
+    let roof = smoothstep(0.22, 0.48, f.normal.z);
     let low = 1.0 - smoothstep(9.0, 48.0, height);
-    let wall = saturate(in.local.z / max(1.0, min(12.0, height)));
+    let wall = saturate(f.local.z / max(1.0, min(12.0, height)));
     let relief = 1.0 - (1.0 - wall) * (1.0 - roof) * 0.085;
     let light = (seed - 0.53) * (0.065 + low * 0.085);
     let gain = relief * (1.0 + light * mix(0.48, 1.0, roof));
 
     // Warm clay and cool zinc are restricted to the day facade material.
     var surface = base;
-    if (in.facade.z < 1.5) {
+    if (f.mode < 1.5) {
         let warm = smoothstep(0.68, 0.96, seed);
         let mineral = mix(vec3f(0.68, 0.78, 0.81), vec3f(0.86, 0.78, 0.69), warm);
         surface = mix(base, mineral, roof * (0.12 + 0.23 * low));
     }
-    let reveal = 1.0 - smoothstep(0.15, 1.35, max(pixel.x, pixel.y));
-    let along = select(in.local.x, in.local.y, seed > 0.51);
+    if (roof == 0.0) { return surface * gain; }
+    if (height <= 24.1 && f.normal.z < 0.998) {
+        return surface * gain * mix(1.0, pitchedFinish(f), roof);
+    }
+    let reveal = 1.0 - smoothstep(0.15, 1.35, max(f.pixel.x, f.pixel.y));
+    let along = select(f.local.x, f.local.y, seed > 0.51);
     let seam = abs(fract(along * (0.29 + 0.11 * seed) + seed) - 0.5);
-    let rib = 1.0 - smoothstep(0.02, 0.06 + pixel.x * 0.35, seam);
+    let projected = select(f.pixel.x, f.pixel.y, seed > 0.51);
+    let rib = 1.0 - smoothstep(0.02, 0.06 + projected * 0.35, seam);
     let zinc = 1.0 - smoothstep(0.52, 0.87, seed);
     let shade = 1.0 - roof * low * rib * reveal * 0.06 * zinc;
     return surface * shade * gain;
@@ -380,10 +407,10 @@ fn tileExtrudedFragment(in: ExtrudedVertexOut) -> @location(0) vec4f {
     if (in.facade.z > 0.0) {
         let view = normalize(camera.eye - in.worldPosition);
         let f = FacadeSample(in.local, in.facade.x, in.facade.y, in.facade.z, normal, footprint, view);
-        finish = blockFinish(in, normal, facadeFinish(f, in.color), footprint);
+        finish = blockFinish(f, facadeFinish(f, in.color));
         cue = mix(1.0, appliedCue, select(0.72, 0.35, in.facade.z > 1.5));
         // Keep the two pitches legible without drawing outlines along the ridge.
-        if (in.facade.x <= 12.1 && normal.z > 0.70 && normal.z < 0.998) {
+        if (in.facade.x <= 24.1 && normal.z > 0.38 && normal.z < 0.998) {
             let aspect = dot(normal.xy, shadow.lightDirection.xy);
             finish *= 0.92 + clamp(aspect * 0.38, -0.14, 0.10);
         }
